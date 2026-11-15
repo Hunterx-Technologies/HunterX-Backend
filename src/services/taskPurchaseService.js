@@ -15,9 +15,9 @@
 // who COMPLETES the task closes it for themselves (completed_at) — it's
 // no longer assigned, listed, or offered to them again.
 //
-// No payment gateway is wired yet: markPurchasePaid() is meant to be
-// called by the gateway's verified callback/webhook, never directly from
-// a client request, since it's what unlocks the task.
+// Payment is in-app purchase through RevenueCat (storePurchaseService.js).
+// markPurchasePaid() unlocks the task, so it's only ever called after the
+// purchase has been confirmed with RevenueCat — never on a client's word.
 
 import prisma from '../config/prisma.js';
 import { getISTDateOnly } from '../utils/helpers.js';
@@ -113,6 +113,19 @@ export async function createPendingPurchase(userId, taskId, { provider = null } 
   });
   if (existing?.completed_at) throw new Error('ALREADY_COMPLETED');
   if (existing) throw new Error('ALREADY_PURCHASED');
+
+  // A checkout the user opened and closed earlier is reused instead of
+  // piling up abandoned rows — with today's price, in case it changed.
+  const open = await prisma.task_purchases.findFirst({
+    where:   { user_id: bUserId, task_id: task.id, status: 'PENDING' },
+    orderBy: { created_at: 'desc' },
+  });
+  if (open) {
+    return prisma.task_purchases.update({
+      where: { id: open.id },
+      data:  { amount: task.price, currency: task.currency, payment_provider: provider, updated_at: new Date() },
+    });
+  }
 
   return prisma.task_purchases.create({
     data: {

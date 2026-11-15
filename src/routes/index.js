@@ -17,6 +17,7 @@ import publicRouter from './public.js';
 import referralsRouter from './referrals.js';
 import accountRouter from './account.js';
 import friendsRouter from './friends.js';
+import purchasesRouter from './purchases.js';
 
 const router = Router();
 
@@ -82,6 +83,8 @@ router.use('/account', accountRouter);
 
 // Friends between existing hunters: cards, requests, blocks
 router.use('/friends', friendsRouter);
+
+router.use('/purchases', purchasesRouter);
 
 export default router;
 
