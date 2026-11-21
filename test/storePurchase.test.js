@@ -9,6 +9,7 @@ let paidCalls = [];
 let paidError = null;
 let refundWhere = null;
 const prismaStub = {
+  tasks: { findUnique: async () => ({ task_type: 'WEEKLY' }) },
   task_purchases: {
     findUnique: async () => usedRow,
     findMany:   async () => pendingRows,
@@ -51,27 +52,29 @@ beforeEach(() => {
   process.env.IAP_ALLOW_SANDBOX = 'true';
   process.env.REVENUECAT_SECRET_API_KEY = 'sk_test';
   process.env.REVENUECAT_WEBHOOK_AUTH = 'Bearer whsec';
-  pendingRows = [{ id: 42n, user_id: 7n, task_id: 11n, amount: '499.00', status: 'PENDING' }];
+  pendingRows = [{ id: 42n, user_id: 7n, task_id: 11n, amount: '499.00', status: 'PENDING', tasks: { task_type: 'WEEKLY' } }];
   usedRow = null;
   paidCalls = [];
   paidError = null;
   refundWhere = null;
   rcStatus = 200;
   rcRequests = [];
-  rcSubscriber = { non_subscriptions: { quest_unlock_499: [rcEntry()] } };
+  rcSubscriber = { non_subscriptions: { quest_unlock_weekly_499: [rcEntry()] } };
 });
 
-test('checkout returns the product for its price', async () => {
+test('checkout returns the product for its period and price', async () => {
   const c = await startStorePurchase(7, 11, 'ios');
-  assert.equal(c.product_id, 'quest_unlock_499');
+  assert.equal(c.product_id, 'quest_unlock_weekly_499');
   assert.equal(c.purchase_id, '42');
-  assert.equal(iapProductIdFor('49.50'), 'quest_unlock_49_5');
+  assert.equal(iapProductIdFor('49.50', 'DAILY_ADMIN'), 'quest_unlock_daily_49_5');
+  assert.equal(iapProductIdFor('1199.00', 'MONTHLY'), 'quest_unlock_monthly_1199');
+  assert.throws(() => iapProductIdFor('499.00', 'BOGUS'));
   await assert.rejects(startStorePurchase(7, 11, 'web'), /INVALID_PLATFORM/);
 });
 
 test("a purchase RevenueCat confirms for this user unlocks that user's checkout", async () => {
-  pendingRows.unshift({ id: 43n, user_id: 7n, task_id: 12n, amount: '99.00', status: 'PENDING' });
-  const r = await completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123', purchaseId: '42' });
+  pendingRows.unshift({ id: 43n, user_id: 7n, task_id: 12n, amount: '99.00', status: 'PENDING', tasks: { task_type: 'WEEKLY' } });
+  const r = await completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123', purchaseId: '42' });
   assert.equal(rcRequests[0].url, 'https://api.revenuecat.com/v1/subscribers/7');
   assert.equal(rcRequests[0].auth, 'Bearer sk_test');
   assert.deepEqual(paidCalls, [{ id: 42n, paymentRef: 'rc:2000000123' }]);
@@ -81,12 +84,12 @@ test("a purchase RevenueCat confirms for this user unlocks that user's checkout"
 
 test('a transaction RevenueCat has no record of unlocks nothing (retryable)', async () => {
   await assert.rejects(
-    completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: 'made-up' }),
+    completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: 'made-up' }),
     { code: 'PURCHASE_NOT_FOUND', retryable: true },
   );
-  rcSubscriber = { non_subscriptions: { quest_unlock_99: [rcEntry()] } };
+  rcSubscriber = { non_subscriptions: { quest_unlock_weekly_99: [rcEntry()] } };
   await assert.rejects(
-    completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' }),
+    completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' }),
     { code: 'PURCHASE_NOT_FOUND' },
   );
   assert.equal(paidCalls.length, 0);
@@ -95,22 +98,22 @@ test('a transaction RevenueCat has no record of unlocks nothing (retryable)', as
 test('sandbox purchases are refused unless the server allows them', async () => {
   delete process.env.IAP_ALLOW_SANDBOX;
   await assert.rejects(
-    completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' }),
+    completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' }),
     { code: 'SANDBOX_NOT_ALLOWED' },
   );
-  rcSubscriber = { non_subscriptions: { quest_unlock_499: [rcEntry({ is_sandbox: false })] } };
-  const r = await completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' });
+  rcSubscriber = { non_subscriptions: { quest_unlock_weekly_499: [rcEntry({ is_sandbox: false })] } };
+  const r = await completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' });
   assert.equal(r.sandbox, false);
 });
 
 test("resending is a no-op for the owner; someone else's payment can't be replayed", async () => {
   usedRow = { id: 42n, user_id: 7n, task_id: 11n, status: 'PAID', access_start: null, access_end: null };
-  const r = await completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' });
+  const r = await completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' });
   assert.equal(r.status, 'PAID');
   assert.equal(paidCalls.length, 0);
   usedRow = { ...usedRow, user_id: 99n };
   await assert.rejects(
-    completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' }),
+    completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' }),
     { code: 'TRANSACTION_ALREADY_USED' },
   );
 });
@@ -118,20 +121,20 @@ test("resending is a no-op for the owner; someone else's payment can't be replay
 test('a missing or rejected secret key is reported, not treated as a bad receipt', async () => {
   delete process.env.REVENUECAT_SECRET_API_KEY;
   await assert.rejects(
-    completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' }),
+    completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' }),
     { code: 'IAP_NOT_CONFIGURED', retryable: true },
   );
   process.env.REVENUECAT_SECRET_API_KEY = 'sk_bad';
   rcStatus = 401;
   await assert.rejects(
-    completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' }),
+    completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' }),
     { code: 'IAP_NOT_CONFIGURED' },
   );
 });
 
 const event = (over = {}) => ({
   type: 'NON_RENEWING_PURCHASE', id: 'evt1', app_user_id: '7', original_app_user_id: '$RCAnonymousID:x',
-  aliases: [], product_id: 'quest_unlock_499', transaction_id: '2000000123',
+  aliases: [], product_id: 'quest_unlock_weekly_499', transaction_id: '2000000123',
   environment: 'SANDBOX', store: 'TEST_STORE', ...over,
 });
 
@@ -174,7 +177,7 @@ test("each environment has its own RevenueCat customers (one shared project)", a
   try {
     const c = await startStorePurchase(7, 11, 'android');
     assert.equal(c.app_user_id, 'uat_7');
-    await completeStorePurchase(7, { productId: 'quest_unlock_499', transactionId: '2000000123' });
+    await completeStorePurchase(7, { productId: 'quest_unlock_weekly_499', transactionId: '2000000123' });
     assert.equal(rcRequests.at(-1).url, 'https://api.revenuecat.com/v1/subscribers/uat_7');
     // Production's user 7 (no prefix) and another environment's are not ours.
     assert.match(await handleRevenueCatEvent(event({ app_user_id: '7', original_app_user_id: '7' })), /no HunterX user/);

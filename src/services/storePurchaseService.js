@@ -10,9 +10,11 @@
 //      killed before step 3. Whichever arrives second is a no-op.
 //      A refund (CANCELLATION) marks the row REFUNDED, which ends access.
 //
-// Each price is one consumable product — `quest_unlock_499` for ₹499
-// (IAP_PRODUCT_PREFIX changes the prefix) — created in RevenueCat (and, for
-// real stores, App Store Connect / Play Console) with the matching price.
+// Each quest period + price is one consumable product —
+// `quest_unlock_weekly_499` for a ₹499 WEEKLY quest, `quest_unlock_monthly_1199`
+// for a ₹1199 MONTHLY one (IAP_PRODUCT_PREFIX changes the prefix) — created
+// in RevenueCat (and, for real stores, App Store Connect / Play Console) with
+// the matching price.
 
 import prisma from '../config/prisma.js';
 import { createPendingPurchase, markPurchasePaid } from './taskPurchaseService.js';
@@ -24,18 +26,24 @@ import { logError, info as logInfo } from '../utils/logger.js';
 
 export const PLATFORMS = ['ios', 'android'];
 
-export function iapProductIdFor(amount) {
+// The period a purchase buys (taskPurchaseService ACCESS_DAYS) names the product.
+const PRODUCT_PERIOD = { DAILY_FIXED: 'daily', DAILY_ADMIN: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly' };
+
+export function iapProductIdFor(amount, taskType) {
   const prefix = process.env.IAP_PRODUCT_PREFIX || 'quest_unlock_';
-  return `${prefix}${String(Number(amount)).replace('.', '_')}`;
+  const period = PRODUCT_PERIOD[taskType];
+  if (!period) throw new Error(`No IAP product period for task type ${taskType}`);
+  return `${prefix}${period}_${String(Number(amount)).replace('.', '_')}`;
 }
 
 export async function startStorePurchase(userId, taskId, platform) {
   if (!PLATFORMS.includes(platform)) throw new Error('INVALID_PLATFORM');
   const purchase = await createPendingPurchase(userId, taskId, { provider: 'revenuecat' });
+  const task = await prisma.tasks.findUnique({ where: { id: purchase.task_id }, select: { task_type: true } });
   return {
     purchase_id: String(purchase.id),
     task_id:     String(purchase.task_id),
-    product_id:  iapProductIdFor(purchase.amount),
+    product_id:  iapProductIdFor(purchase.amount, task?.task_type),
     // The RevenueCat customer the app must be logged in as to buy it.
     app_user_id: appUserIdFor(userId),
     amount:      Number(purchase.amount),
@@ -72,8 +80,10 @@ async function grant(bUserId, { productId, paymentRef, purchaseId, sandbox }) {
   const pending = await prisma.task_purchases.findMany({
     where:   { user_id: bUserId, status: 'PENDING' },
     orderBy: { created_at: 'desc' },
+    include: { tasks: { select: { task_type: true } } },
   });
-  const forProduct = pending.filter((p) => iapProductIdFor(p.amount) === productId);
+  const forProduct = pending.filter((p) => PRODUCT_PERIOD[p.tasks?.task_type]
+    && iapProductIdFor(p.amount, p.tasks.task_type) === productId);
   const target = (purchaseId && forProduct.find((p) => String(p.id) === String(purchaseId))) || forProduct[0];
   if (!target) throw new IapVerificationError('NO_PENDING_PURCHASE', 'No open checkout matches this payment');
 
