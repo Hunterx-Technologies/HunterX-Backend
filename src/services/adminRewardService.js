@@ -18,6 +18,20 @@
 
 import prisma from '../config/prisma.js';
 import { uploadCompressedImage, deleteImages, ownPublicIdFromUrl } from './imageUploadService.js';
+import { fulfillAwaitingCards } from './rewardService.js';
+import { logError } from '../utils/logger.js';
+
+// New or changed stock goes to hunters who earned this reward while it was
+// out of stock, before the admin's response (so its "waiting on stock"
+// count is current). A failure here never fails the admin's save — the
+// 15-minute sweep (cron/rewardRestock.js) retries.
+async function giveStockToWaitingHunters(triggerId) {
+  try {
+    await fulfillAwaitingCards({ triggerId });
+  } catch (err) {
+    logError(`Filling owed reward cards failed for trigger ${triggerId}: ${err.message || err}`);
+  }
+}
 
 const COUPON_IMAGE_FOLDER = 'hunterx/rewards';
 // The app's largest use is the reward details hero, ~400pt wide on 3x screens.
@@ -48,6 +62,25 @@ function optionalInt(value, field, min, max) {
   const n = Number(value);
   if (!Number.isInteger(n) || n < min || n > max) throw invalid(`${field} must be a whole number from ${min} to ${max}`);
   return n;
+}
+
+// The partner's website. "gymgasm.com" is taken as https://gymgasm.com;
+// only http(s) links are accepted, since the app opens it in the browser.
+function optionalUrl(value, field) {
+  const text = optionalText(value, field, 500);
+  if (!text) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    throw invalid(`${field} must be a website link, e.g. https://gymgasm.com`);
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || !url.hostname.includes('.')) {
+    throw invalid(`${field} must be a website link, e.g. https://gymgasm.com`);
+  }
+  if (url.href.length > 500) throw invalid(`${field} must be at most 500 characters`);
+  return url.href;
 }
 
 function optionalDate(value, field) {
@@ -106,6 +139,7 @@ function parseCoupon(input, existing = null) {
     valid_days_after_award: optionalInt(input.valid_days_after_award, 'valid_days_after_award', 1, MAX_DAYS),
     product_name:           optionalText(input.product_name, 'product_name', 120),
     product_category:       optionalText(input.product_category, 'product_category', 120),
+    redeem_url:             optionalUrl(input.redeem_url, 'redeem_url'),
     is_active:              input.is_active ?? true,
   };
 }
@@ -138,6 +172,7 @@ function serializeCoupon(c, eligibleWeight, now) {
     product_name:           c.product_name,
     product_category:       c.product_category,
     product_image_url:      c.product_image_url,
+    redeem_url:             c.redeem_url,
     is_active:              c.is_active,
     // false = can't be drawn right now (inactive, outside its window, or out of stock)
     eligible,
@@ -305,6 +340,7 @@ export async function createCoupon(triggerId, body = {}, image = null, kind = nu
       throw err;
     }
   }
+  await giveStockToWaitingHunters(bTriggerId);
   return serializeWithSiblings(coupon);
 }
 
@@ -342,6 +378,7 @@ export async function updateCoupon(couponId, body = {}, image = null) {
     if (imageId) await deleteImages([imageId]);
   }
 
+  await giveStockToWaitingHunters(existing.trigger_id);
   return serializeWithSiblings(await prisma.reward_coupons.findUnique({ where: { id: bCouponId } }));
 }
 
@@ -393,6 +430,7 @@ export async function updateTrigger(triggerId, body = {}, kind = null) {
     if (err.code === 'P2002') throw new Error('TRIGGER_EXISTS'); // another admin took that value meanwhile
     throw err;
   }
+  if (data.is_active === true) await giveStockToWaitingHunters(trigger.id);
   return (await listTriggers(trigger.kind)).find((t) => t.id === String(trigger.id));
 }
 

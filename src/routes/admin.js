@@ -464,8 +464,10 @@ router.get('/users/:id', verifyToken, verifyAdmin, async (req, res, next) => {
 // Body: { reason?: string }  (max 500 chars)
 router.patch('/users/:id/ban', verifyToken, verifyAdmin, async (req, res, next) => {
   try {
-    const user = await adminUserService.banUser(req.user.id, req.params.id, req.body?.reason);
-    return success(res, { user }, 'User banned');
+    const { user, banPush } = await adminUserService.banUser(req.user.id, req.params.id, req.body?.reason);
+    // ban_push: did the "account suspended" push reach their phone? (SENT /
+    // NO_DEVICE / RETRYING / FAILED, see adminUserService#deliverNow)
+    return success(res, { user, ban_push: banPush }, 'User banned');
   } catch (err) {
     const known = {
       INVALID_USER_ID:     [400, 'Invalid user id'],
@@ -556,7 +558,8 @@ router.post('/admins', verifyToken, verifyAdmin, async (req, res, next) => {
 // Coupon body: { title, coupon_code, discount_type: PERCENT|FLAT, discount_value,
 //   currency? (FLAT), weight? (1–100, default 1), total_quantity? (null = unlimited),
 //   valid_from?, valid_until?, valid_days_after_award?, description?,
-//   product_name?, product_category?, is_active? }
+//   product_name?, product_category?, redeem_url? (partner website; "gymgasm.com"
+//   is saved as https://gymgasm.com), is_active? }
 // Coupon create/update also accept multipart/form-data with the same
 // fields plus a `product_image` file (≤2MB; compressed to WebP, max
 // 1200px) and, on update, remove_product_image=true to clear it.
