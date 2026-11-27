@@ -1,5 +1,6 @@
 // src/middleware/auth.js — Verify JWT on protected routes
 
+import * as Sentry from '@sentry/node';
 import { verifyAccessToken } from '../utils/helpers.js';
 import { error, accountSuspended } from '../utils/response.js';
 import prisma from '../config/prisma.js';
@@ -54,6 +55,11 @@ export async function verifyToken(req, res, next) {
       ...user,
       gender: decoded.gender || user.gender,
     };
+
+    // Tags this request's errors in Sentry with who hit them, so an issue
+    // shows how many users it affects. Request-scoped (see instrument.js).
+    Sentry.setUser({ id: user.id.toString(), username: user.hunter_id || undefined });
+    Sentry.setTag('role', user.role);
 
     // The phone's IANA zone: quests and streaks roll over at the user's own
     // midnight (utils/userClock.js). Saved before the route runs so this

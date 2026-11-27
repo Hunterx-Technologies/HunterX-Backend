@@ -1,6 +1,7 @@
 // src/index.js — Express application entry point
 
 import 'dotenv/config';
+import * as Sentry        from '@sentry/node';
 import express            from 'express';
 import cors               from 'cors';
 import helmet             from 'helmet';
@@ -25,7 +26,6 @@ import './cron/pushDispatcher.js';     // starts push outbox delivery + receipt 
 import './cron/notificationScheduler.js'; // starts local-time scheduled notifications
 import './cron/broadcastScheduler.js'; // starts admin-scheduled / recurring broadcasts
 import './cron/accountDeletion.js';   // starts the hourly scheduled-deletion purge
-import './cron/rewardRestock.js';     // gives restocked coupons to hunters who were owed a card
 
 const app  = express();
 const PORT = process.env.PORT || 5000;
@@ -67,6 +67,10 @@ app.use((req, res) => {
   });
 });
 
+// Reports 5xx errors (anything without a 4xx status) to Sentry with the
+// stack, route and user, then hands them on to errorHandler.
+Sentry.setupExpressErrorHandler(app);
+
 // Global error handler — must be last
 app.use(errorHandler);
 
@@ -88,6 +92,7 @@ async function initLeaderboard() {
     }
   } catch (err) {
     logError(`Leaderboard startup init failed: ${err.message}`);
+    Sentry.captureException(err, { tags: { source: 'startup' } });
   }
 }
 
@@ -130,7 +135,7 @@ function shutdown(signal) {
   for (const task of cron.getTasks().values()) task.stop();
   setTimeout(() => process.exit(1), 10_000).unref();
   server.close(async () => {
-    await Promise.allSettled([prisma.$disconnect(), redis?.quit(), authCacheSubscriber?.quit()]);
+    await Promise.allSettled([prisma.$disconnect(), redis?.quit(), authCacheSubscriber?.quit(), Sentry.close(2000)]);
     await pool.end().catch(() => {});
     process.exit(0);
   });
@@ -139,6 +144,7 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT',  () => shutdown('SIGINT'));
 
 process.on('unhandledRejection', (reason) => {
+  // Sentry's own onUnhandledRejection integration reports it.
   logError(`Unhandled promise rejection: ${reason?.stack || reason}`);
 });
 

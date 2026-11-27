@@ -8,8 +8,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "nodemon src/index.js",
+    "start": "node --import ./src/instrument.js src/index.js",
+    "dev": "nodemon --exec \"node --import ./src/instrument.js\" src/index.js",
     "check:q9-mismatches": "node scripts/check-q9-mismatches.js",
     "seed": "node prisma/seed.js",
     "rebuild:leaderboard": "node scripts/rebuildLeaderboard.js",
@@ -26,6 +26,7 @@
   "dependencies": {
     "@prisma/adapter-pg": "^7.9.1",
     "@prisma/client": "^7.9.1",
+    "@sentry/node": "^11.19.0",
     "apple-signin-auth": "^2.1.0",
     "bcryptjs": "^3.0.3",
     "cloudinary": "^2.11.0",

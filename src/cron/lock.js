@@ -10,6 +10,7 @@
 
 import crypto from 'crypto';
 import cron from 'node-cron';
+import * as Sentry from '@sentry/node';
 import redis, { isRedisUp } from '../config/redis.js';
 import { logError } from '../utils/logger.js';
 
@@ -36,6 +37,7 @@ export function withJobLock(name, ttlSec, fn) {
       await fn();
     } catch (err) {
       logError(`${name} crashed: ${err.message}`);
+      Sentry.captureException(err, { tags: { cron: name } });
     } finally {
       if (locked) {
         try {
