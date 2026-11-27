@@ -38,7 +38,8 @@ function handleTaskImages(req, res, next) {
 
 // Multipart fields are all strings — convert them back to the types the
 // JSON body would carry. JSON requests pass through untouched.
-const NUMBER_FIELDS  = ['xp_reward', 'target_value', 'price', 'proof_count'];
+const NUMBER_FIELDS  = ['xp_reward', 'target_value', 'proof_count'];
+// is_paid is only read to refuse it (PAID_TASKS_UNAVAILABLE).
 const BOOLEAN_FIELDS = ['is_recurring', 'allows_partial', 'is_paid', 'is_active'];
 
 function coerceMultipartTaskBody(body) {
@@ -162,15 +163,12 @@ const TASK_ERRORS = {
   INVALID_TASK_TYPE:             "task_type must be 'DAILY_ADMIN', 'WEEKLY', or 'MONTHLY' (DAILY_FIXED is seed-managed)",
   IS_RECURRING_REQUIRED:         'is_recurring must be true or false',
   INVALID_ALLOWS_PARTIAL:        'allows_partial must be true or false',
-  INVALID_IS_PAID:               'is_paid must be true or false',
+  PAID_TASKS_UNAVAILABLE:        'Paid tasks are not available',
   INVALID_TARGET_VALUE:          'target_value must be a non-negative number',
   XP_REWARD_REQUIRED:            'xp_reward is required',
   INVALID_XP_REWARD:             'xp_reward must be a positive integer',
   XP_REWARD_EXCEEDS_CAP:         'xp_reward exceeds the cap for this task type (10 for DAILY_ADMIN, 70 for WEEKLY, 300 for MONTHLY)',
   XP_REWARD_TOO_LOW_FOR_PARTIAL: 'xp_reward must be at least 2 when allows_partial is true',
-  PRICE_REQUIRED:                'price must be a positive number when is_paid is true',
-  INVALID_PRICE:                 'price can have at most 2 decimal places',
-  END_DATE_REQUIRED_FOR_PAID:    'end_date is required for paid tasks (last day of the offer and of access)',
   START_DATE_REQUIRED:           'start_date is required',
   INVALID_START_DATE:            'start_date must be a valid YYYY-MM-DD date',
   START_DATE_IN_PAST:            'start_date cannot be in the past',
@@ -184,7 +182,6 @@ const TASK_ERRORS = {
   INVALID_SPECIAL_REWARD:        'special_reward_id must be one of the special rewards (Rewards → Special rewards)',
   SPECIAL_REWARD_LOCKED:         "Hunters have already received this task's special reward, so it can't be changed or removed — switch the reward off instead",
   END_DATE_IN_PAST:              'end_date cannot be in the past',
-  TASK_HAS_BUYERS:               'This task has buyers, so it cannot be changed from paid to free',
   TASK_NOT_EDITABLE:             'Built-in routine tasks (DAILY_FIXED) are seed-managed and cannot be edited here',
   TASK_FIELD_LOCKED:             'Built-in daily tasks: only title, description, XP, partial completion and images can be changed',
 };
@@ -202,8 +199,8 @@ router.get('/tasks', verifyToken, verifyAdmin, async (req, res, next) => {
 });
 
 // ── POST /api/admin/tasks ─────────────────────────────────
-// Create a DAILY_ADMIN, WEEKLY or MONTHLY task, one-time or recurring,
-// free or paid. DAILY_FIXED isn't creatable here — those 3 routine tasks
+// Create a DAILY_ADMIN, WEEKLY or MONTHLY task, one-time or recurring.
+// DAILY_FIXED isn't creatable here — those 3 routine tasks
 // are seed-managed (prisma/seed.js), not admin-authored.
 // Header: Authorization: Bearer <access_token>  (role must be ADMIN)
 // Content-Type: multipart/form-data (with images) or application/json.
@@ -212,14 +209,14 @@ router.get('/tasks', verifyToken, verifyAdmin, async (req, res, next) => {
 //   title, task_type: 'DAILY_ADMIN' | 'WEEKLY' | 'MONTHLY',
 //   is_recurring: boolean,             // false = one-time, true = repeats
 //   start_date: 'YYYY-MM-DD',          // required, cannot be in the past
-//   end_date?: 'YYYY-MM-DD',           // required for paid tasks; for free ones used if sent, otherwise one-time tasks derive it:
+//   end_date?: 'YYYY-MM-DD',           // used if sent, otherwise one-time tasks derive it:
 //                                       //   DAILY_ADMIN -> start_date (single day)
 //                                       //   WEEKLY      -> start_date + 6 (7 days)
 //                                       //   MONTHLY     -> start_date + 29 (30 days)
 //                                       // and recurring tasks have no end
 //   description?, tag?,
 //   image_male?, image_female?          // multipart image files (≤2MB each), compressed to WebP and
-//                                       // stored on Cloudinary — same for free and paid tasks
+//                                       // stored on Cloudinary
 //   image_url?, image_url_male?, image_url_female?  // or existing URLs (JSON body)
 //   xp_reward,                         // required, capped at 10 / 70 / 300 by task_type
 //   allows_partial?,                   // partial XP is always xp_reward / 2 (rounded down)
@@ -231,12 +228,6 @@ router.get('/tasks', verifyToken, verifyAdmin, async (req, res, next) => {
 //   regions?: ['IN', 'AE', …],          // countries the task is for (ISO 3166-1 alpha-2); [] / omitted =
 //                                       // worldwide. Multipart: comma-separated, or 'worldwide' to clear.
 //                                       // A hunter's country is their phone's time zone's (utils/region.js)
-//   is_paid?: boolean,                 // default false
-//   price?: number,                    // INR, required when is_paid (e.g. 199 or 199.50)
-//                                       // Paid: on sale (shown locked) start_date..end_date; a buyer gets
-//                                       // 1 / 7 / 30 days (DAILY_ADMIN / WEEKLY / MONTHLY) from the day they
-//                                       // pay, even past end_date; deactivated once the sale is over and
-//                                       // the last buyer's access has ended
 //
 // Every task is shown every day from start_date to end_date. WEEKLY /
 // MONTHLY tasks can be completed once per 7 / 30-day period within that.
@@ -334,7 +325,7 @@ router.delete('/tasks/:id', verifyToken, verifyAdmin, async (req, res, next) => 
 });
 
 // ── PATCH /api/admin/tasks/:id ────────────────────────────
-// Edit any task created via POST /tasks, free or paid. Send only the
+// Edit any task created via POST /tasks. Send only the
 // fields to change (same names, types and content types as create —
 // multipart for new image_male / image_female files); everything else
 // keeps its current value, and the merged task must pass the same rules
@@ -344,13 +335,8 @@ router.delete('/tasks/:id', verifyToken, verifyAdmin, async (req, res, next) => 
 // Edit-only rules:
 //   - start_date / end_date are only checked against "today" if changed,
 //     so a task that's already running stays editable.
-//   - Moving a one-time free task's start_date without an end_date
+//   - Moving a one-time task's start_date without an end_date
 //     re-derives end_date (1 / 7 / 30 days).
-//   - Paid tasks: existing buyers are never affected — their access_end
-//     and amount paid are fixed. A later end_date extends the sale (and
-//     reactivates it if the nightly cron already switched it off); a new
-//     price applies to new buyers only.
-//   - Paid -> free is refused once anyone has bought it.
 // Header: Authorization: Bearer <access_token>  (role must be ADMIN)
 
 router.patch('/tasks/:id', verifyToken, verifyAdmin, handleTaskImages, async (req, res, next) => {

@@ -12,7 +12,7 @@
 //   each user lands in exactly one tick a day.
 //
 //   Nightly housekeeping (00:30 IST, 19:00 UTC) — shared cleanup with no
-//   per-user day: ended paid sales, expired OTPs, old notifications,
+//   per-user day: expired OTPs, old notifications,
 //   expired rewards.
 //
 // Safe to re-run / overlap with the request-time fallback (trigger C) —
@@ -21,7 +21,6 @@
 import { scheduleJob } from './lock.js';
 import prisma from '../config/prisma.js';
 import { assignDailyTasks, loadSharedTasks } from '../services/taskAssignmentService.js';
-import { deactivateExpiredPaidTasks } from '../services/taskPurchaseService.js';
 import { expireRewards, ensureBirthdayCard, isBirthdayOn } from '../services/rewardService.js';
 import { deleteOldNotifications, NOTIFICATION_RETENTION_DAYS } from '../services/notificationService.js';
 import { calculateStepsGoal } from '../utils/helpers.js';
@@ -117,15 +116,6 @@ export async function runLocalMidnight(now = new Date()) {
 }
 
 export async function runNightlyHousekeeping() {
-  // Paid tasks whose sale (end_date) is over and whose last buyer's access
-  // has ended are switched off.
-  try {
-    const deactivated = await deactivateExpiredPaidTasks();
-    if (deactivated > 0) info(`Deactivated ${deactivated} expired paid task(s)`);
-  } catch (err) {
-    logError(`Expired paid task deactivation failed: ${err.message}`);
-  }
-
   // Spent/expired email verification codes are never read again.
   try {
     const { count } = await prisma.email_otps.deleteMany({ where: { expires_at: { lt: new Date() } } });

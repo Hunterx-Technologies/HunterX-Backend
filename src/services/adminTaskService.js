@@ -14,27 +14,18 @@
 // Windows can start in the future — taskAssignmentService picks a task up
 // automatically once `date` falls inside [start_date, end_date].
 //
-// Paid tasks (is_paid=true; price, start_date and end_date required): the
-// task is on sale (shown locked) to everyone from start_date to end_date.
-// A buyer gets one full period from the day they pay — 1 / 7 / 30 days for
-// DAILY_ADMIN / WEEKLY / MONTHLY — even past end_date (see
-// taskPurchaseService.js), and only buyers have it assigned. The nightly
-// cron deactivates a paid task once end_date has passed and no buyer
-// still has access.
-//
 // Editing (updateTask) runs the same rules over the existing task merged
-// with the fields sent. For a paid task, edits never touch existing
-// buyers: their access_end and the amount they paid are fixed on their
-// task_purchases row, so a new end_date or price only applies to the
-// offer and to new buyers.
+// with the fields sent.
 //
-// Routine (tasks.is_routine) isn't set by hand: a free, recurring
-// DAILY_ADMIN task is a routine task. It joins the built-in routine tasks
+// Every task created here is free: paid tasks (tasks.is_paid) aren't
+// created, offered or assigned, and a request asking for one is refused.
+//
+// Routine (tasks.is_routine) isn't set by hand: a recurring DAILY_ADMIN
+// task is a routine task. It joins the built-in routine tasks
 // in the hunter's Daily Routine (onboarding and Home > Add task): on by
 // default, and each hunter can turn it off. A one-time DAILY_ADMIN task
-// (the end date defaults to the start date) goes to everyone for its day;
-// a paid recurring one stays a locked offer that only buyers get. See
-// routineTaskService.js.
+// (the end date defaults to the start date) goes to everyone for its day.
+// See routineTaskService.js.
 //
 // DAILY_FIXED (the built-in routine tasks: sleep, water, protein, steps) is
 // created by prisma/seed.js and can't be created or deleted here. Only what
@@ -56,7 +47,7 @@ import { info, logError } from '../utils/logger.js';
 const TASK_IMAGE_FOLDER = 'hunterx/tasks';
 
 // Pushes for a task that starts today after the 08:00 (each hunter's time) announcement
-// jobs already ran, or a paid offer coming back on sale. Fans out to every
+// jobs already ran. Fans out to every
 // user, so it runs after the response instead of holding up the admin.
 function announceInBackground(saved, existing = null) {
   announceTaskChange(saved, existing).catch((err) =>
@@ -126,8 +117,6 @@ function buildTaskData(input, existing = null) {
     is_recurring,
     start_date,
     end_date,
-    is_paid,
-    price,
     proof_count,
     regions,
   } = input;
@@ -136,7 +125,7 @@ function buildTaskData(input, existing = null) {
   if (!CREATABLE_TYPES.includes(task_type)) throw new Error('INVALID_TASK_TYPE');
   if (typeof is_recurring !== 'boolean') throw new Error('IS_RECURRING_REQUIRED');
   if (typeof allows_partial !== 'boolean') throw new Error('INVALID_ALLOWS_PARTIAL');
-  if (typeof is_paid !== 'boolean') throw new Error('INVALID_IS_PAID');
+  if (input.is_paid === true) throw new Error('PAID_TASKS_UNAVAILABLE');
   // 0 = no proof; 1–5 photos the hunter uploads for an admin to review.
   const proofCount = proof_count === undefined || proof_count === null || proof_count === '' ? 0 : Number(proof_count);
   if (!Number.isInteger(proofCount) || proofCount < 0 || proofCount > 5) throw new Error('INVALID_PROOF_COUNT');
@@ -154,17 +143,8 @@ function buildTaskData(input, existing = null) {
   const xpPartial = allows_partial ? Math.floor(xp_reward / 2) : 0;
   if (allows_partial && xpPartial < 1) throw new Error('XP_REWARD_TOO_LOW_FOR_PARTIAL');
 
-  let resolvedPrice = null;
-  if (is_paid) {
-    if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0)
-      throw new Error('PRICE_REQUIRED');
-    if (Math.abs(Math.round(price * 100) - price * 100) > 1e-6) throw new Error('INVALID_PRICE');
-    resolvedPrice = price.toFixed(2);
-  }
-
-  // ── Date window. start_date is always required. end_date is required for
-  // paid tasks (it ends the offer; buyers keep a full period from purchase); for free ones
-  // it's optional — one-time tasks derive it, recurring tasks have no end.
+  // ── Date window. start_date is always required. end_date is optional —
+  // one-time tasks derive it, recurring tasks have no end.
   // "In the past" on the admin's calendar (their browser's zone).
   const today = getAdminToday();
   if (!start_date) throw new Error('START_DATE_REQUIRED');
@@ -172,7 +152,6 @@ function buildTaskData(input, existing = null) {
   if (!parsedStart) throw new Error('INVALID_START_DATE');
   if (start_date !== dateKey(existing?.start_date) && parsedStart.getTime() < today.getTime())
     throw new Error('START_DATE_IN_PAST');
-  if (is_paid && !end_date) throw new Error('END_DATE_REQUIRED_FOR_PAID');
 
   let parsedEnd;
   if (end_date) {
@@ -207,13 +186,11 @@ function buildTaskData(input, existing = null) {
     start_date:       parsedStart,
     end_date:         parsedEnd,
     recurrence_days:  [], // no longer used — weekly tasks run every day of their window
-    is_paid,
-    price:            resolvedPrice,
     // ISO country codes the task is for; [] = worldwide (utils/region.js).
     regions:          parseRegions(regions),
     proof_count:      proofCount,
-    // Free recurring daily = routine (see the file comment).
-    is_routine:       task_type === 'DAILY_ADMIN' && is_recurring && !is_paid,
+    // Recurring daily = routine (see the file comment).
+    is_routine:       task_type === 'DAILY_ADMIN' && is_recurring,
   };
 }
 
@@ -389,7 +366,7 @@ export async function deleteTask(taskId) {
 // files: optional uploaded images { image_male, image_female }, each a
 // buffer — compressed and stored on Cloudinary, overriding any URL fields.
 export async function createTask(adminId, body, files = {}) {
-  const input = { allows_partial: false, is_paid: false, ...(body ?? {}) };
+  const input = { allows_partial: false, ...(body ?? {}) };
   const data = {
     ...buildTaskData(input),
     is_active:        true,
@@ -410,7 +387,7 @@ const BUILT_IN_EDITABLE = new Set([
 ]);
 
 // Built-in tasks: only the display fields and XP. Anything else sent
-// (tag, type, target, dates, price, proof, special reward) is refused, so
+// (tag, type, target, dates, proof, special reward) is refused, so
 // a save never silently drops a change the admin thought they made.
 async function updateBuiltInTask(existing, body, files) {
   const changes = Object.fromEntries(Object.entries(body ?? {}).filter(([, v]) => v !== undefined));
@@ -465,12 +442,6 @@ export async function updateTask(taskId, body, files = {}) {
   if (changes.is_active !== undefined && typeof changes.is_active !== 'boolean')
     throw new Error('INVALID_IS_ACTIVE');
 
-  // Paid -> free would hand buyers' purchase to everyone for nothing.
-  if (existing.is_paid && changes.is_paid === false) {
-    const buyers = await prisma.task_purchases.count({ where: { task_id: existing.id, status: 'PAID' } });
-    if (buyers > 0) throw new Error('TASK_HAS_BUYERS');
-  }
-
   const current = {
     title:            existing.title,
     description:      existing.description,
@@ -486,17 +457,15 @@ export async function updateTask(taskId, body, files = {}) {
     is_recurring:     existing.is_recurring,
     start_date:       dateKey(existing.start_date),
     end_date:         dateKey(existing.end_date),
-    is_paid:          existing.is_paid,
-    price:            existing.price === null ? undefined : Number(existing.price),
     proof_count:      existing.proof_count,
     regions:          existing.regions,
   };
   const input = { ...current, ...changes };
 
-  // A one-time free task's end_date was derived from start_date — moving
+  // A one-time task's end_date was derived from start_date — moving
   // the start without sending an end re-derives it rather than keeping
   // the old (now stale) one.
-  if ('start_date' in changes && !('end_date' in changes) && !input.is_recurring && !input.is_paid)
+  if ('start_date' in changes && !('end_date' in changes) && !input.is_recurring)
     input.end_date = undefined;
 
   // Images: a new URL for one gender shouldn't be overwritten by the other
@@ -522,15 +491,7 @@ export async function updateTask(taskId, body, files = {}) {
     }
   }
 
-  if (typeof changes.is_active === 'boolean') {
-    data.is_active = changes.is_active;
-  } else if (data.is_paid && !existing.is_active && data.end_date &&
-             data.end_date.getTime() >= getAdminToday().getTime() &&
-             dateKey(data.end_date) !== dateKey(existing.end_date)) {
-    // Moving a paid task's end_date forward brings back an offer the
-    // nightly cron already deactivated for passing its old end_date.
-    data.is_active = true;
-  }
+  if (typeof changes.is_active === 'boolean') data.is_active = changes.is_active;
   data.updated_at = new Date();
 
   const saved = await writeWithImages(data, files, d => prisma.tasks.update({ where: { id: existing.id }, data: d }), existing);

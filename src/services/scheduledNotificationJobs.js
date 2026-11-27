@@ -18,11 +18,9 @@ import { parseDateOnly } from '../utils/helpers.js';
 import { localDayEnd } from '../utils/userClock.js';
 import { getTaskPeriod } from './taskService.js';
 import { getLocalTime } from '../utils/timezone.js';
-import { getActivePurchase } from './taskPurchaseService.js';
 import { rewardLabel } from './rewardService.js';
-import { countryForTimeZone, isTaskAvailableIn } from '../utils/region.js';
 import {
-  QUEST_LABELS, newQuestKey, paidLaunchKey, paidLaunchMessage, formatDay, isOnSale,
+  QUEST_LABELS, newQuestKey, formatDay,
 } from './questNotificationService.js';
 
 const DAY_MS         = 24 * 60 * 60 * 1000;
@@ -177,14 +175,6 @@ const streakStatus = {
   },
 };
 
-// A paid task's last period ends on the buyer's access_end — that
-// deadline belongs to paid_task_expiring, not the period-deadline jobs.
-async function endsWithPaidAccess(userId, task, period) {
-  if (!task.is_paid) return false;
-  const purchase = await getActivePurchase(userId, task.id);
-  return Boolean(purchase && purchase.access_end.getTime() === period.end.getTime());
-}
-
 // ── 2.4 Weekly quest deadline ──────────────────────────────
 // Daily 18:00 local — each weekly quest runs in its own 7-day periods
 // (taskService.getTaskPeriod), so remind about the ones whose current
@@ -207,7 +197,6 @@ const weeklyDeadline = {
     for (const { tasks: task } of scheduled) {
       const period = await getTaskPeriod(userId, task, today);
       if (period.end.getTime() !== tomorrow.getTime()) continue;
-      if (await endsWithPaidAccess(userId, task, period)) continue;
       const handled = await prisma.task_completions.count({
         where: { user_id: userId, task_id: task.id, schedule_date: period.start, status: { not: 'RESUBMIT' } },
       });
@@ -249,7 +238,6 @@ const monthlyDeadline = {
       const period   = await getTaskPeriod(userId, task, today);
       const daysLeft = Math.round((period.end.getTime() - today.getTime()) / DAY_MS);
       if (!MONTHLY_NUDGE_DAYS.includes(daysLeft)) continue;
-      if (await endsWithPaidAccess(userId, task, period)) continue;
       const handled = await prisma.task_completions.count({
         where: { user_id: userId, task_id: task.id, schedule_date: period.start, status: { not: 'RESUBMIT' } },
       });
@@ -380,8 +368,7 @@ const rewardExpiring = {
 // the first GET /tasks/today). "New" = a free
 // admin-created task (DAILY_ADMIN / WEEKLY / MONTHLY) assigned to this user
 // today that was never assigned to them before — so a recurring quest
-// announces once, not daily. Paid tasks have their own pushes (launch,
-// purchase confirmed), and tasks created after 07:00 that were already
+// announces once, not daily. Tasks created after 07:00 that were already
 // announced on the spot (questNotificationService) are skipped.
 
 const ADMIN_TYPES = ['DAILY_ADMIN', 'WEEKLY', 'MONTHLY'];
@@ -435,129 +422,6 @@ const newQuest = {
       { event: 'NEW_QUEST', task_ids: fresh.map((s) => String(s.task_id)) },
       { dedupeKey: `new_quest:${dateKey(today)}`, expiresAt: localDayEnd(today, local.timezone) }
     );
-  },
-};
-
-// ── 3.6 Paid quest launch ──────────────────────────────────
-// 08:00 local on a paid task's start_date. Locked offers are never in
-// task_schedule, so new_quest can't see them — this pitches each one to
-// every user who hasn't bought it. Same dedupe key as the on-the-spot
-// launch for tasks created after 08:00 (questNotificationService).
-
-const paidQuestLaunch = {
-  name:     'paid_quest_launch',
-  type:     'NEW_QUEST',
-  slot:     () => '08:00',
-  run: async ({ userId, local }) => {
-    const today = localToday(local);
-    const tasks = await prisma.tasks.findMany({
-      where: {
-        is_paid:        true,
-        is_active:      true,
-        start_date:     today,
-        task_purchases: { none: { user_id: userId, status: 'PAID' } },
-      },
-      orderBy: { id: 'asc' },
-    });
-
-    let created = null;
-    const country = countryForTimeZone(local.timezone);
-    for (const task of tasks) {
-      if (!isOnSale(task, today)) continue;
-      if (!isTaskAvailableIn(task, country)) continue; // region-limited offer
-      const { title, body } = paidLaunchMessage(task);
-      const n = await createNotification(
-        prisma, userId, 'NEW_QUEST', title, body,
-        { event: 'PAID_QUEST_LAUNCH', task_ids: [String(task.id)] },
-        { dedupeKey: paidLaunchKey(task), expiresAt: localDayEnd(task.end_date, local.timezone) }
-      );
-      created = created ?? n;
-    }
-    return created;
-  },
-};
-
-// ── 3.7 Paid task access ending ────────────────────────────
-// User-local 10:00, 3 days and 1 day before a buyer's access_end and on
-// the last day itself, while the paid task is still not completed —
-// they paid for it, so they must not lose it unawares.
-
-const PAID_EXPIRY_NUDGE_DAYS = [3, 1, 0];
-
-const paidTaskExpiring = {
-  name: 'paid_task_expiring',
-  type: 'PAID_TASK_EXPIRING',
-  slot: () => '10:00',
-  run: async ({ userId, local }) => {
-    const today = localToday(local);
-    const purchases = await prisma.task_purchases.findMany({
-      where: {
-        user_id:      userId,
-        status:       'PAID',
-        completed_at: null,
-        access_start: { lte: today },
-        access_end:   { in: PAID_EXPIRY_NUDGE_DAYS.map((d) => new Date(today.getTime() + d * DAY_MS)) },
-        tasks:        { is_active: true },
-      },
-      include: { tasks: { select: { title: true } } },
-      orderBy: { id: 'asc' },
-    });
-
-    let created = null;
-    for (const purchase of purchases) {
-      const daysLeft = Math.round((purchase.access_end.getTime() - today.getTime()) / DAY_MS);
-      const title    = purchase.tasks.title;
-      const n = await createNotification(
-        prisma, userId, 'PAID_TASK_EXPIRING',
-        daysLeft === 0 ? `⏳ Last day: ${title}` : `⏳ ${title} closes in ${plural(daysLeft, 'day')}`,
-        daysLeft === 0
-          ? 'Your premium quest ends tonight. Complete it now or you lose access.'
-          : `You unlocked this quest — complete it before ${formatDay(purchase.access_end)} or you lose access.`,
-        { event: 'PAID_TASK_EXPIRING', purchase_id: String(purchase.id), task_id: String(purchase.task_id), days_left: daysLeft },
-        { dedupeKey: `paid_task_expiring:${purchase.id}:${daysLeft}`, expiresAt: localDayEnd(purchase.access_end, local.timezone) }
-      );
-      created = created ?? n;
-    }
-    return created;
-  },
-};
-
-// ── 3.8 Paid offer ending ──────────────────────────────────
-// User-local 17:00 the day before a paid offer's end_date: one "last
-// chance" to users who haven't bought it.
-
-const paidOfferEnding = {
-  name: 'paid_offer_ending',
-  type: 'NEW_QUEST',
-  slot: () => '17:00',
-  run: async ({ userId, local }) => {
-    const today    = localToday(local);
-    const tomorrow = new Date(today.getTime() + DAY_MS);
-    const tasks = await prisma.tasks.findMany({
-      where: {
-        is_paid:        true,
-        is_active:      true,
-        start_date:     { lte: today },
-        end_date:       tomorrow,
-        task_purchases: { none: { user_id: userId, status: 'PAID' } },
-      },
-      orderBy: { id: 'asc' },
-    });
-
-    let created = null;
-    const country = countryForTimeZone(local.timezone);
-    for (const task of tasks) {
-      if (!isTaskAvailableIn(task, country)) continue; // region-limited offer
-      const n = await createNotification(
-        prisma, userId, 'NEW_QUEST',
-        `Last chance: ${task.title}`,
-        `This premium quest is only available until tomorrow (${formatDay(task.end_date)}). +${task.xp_reward} XP · ₹${Number(task.price)}.`,
-        { event: 'PAID_OFFER_ENDING', task_ids: [String(task.id)] },
-        { dedupeKey: `paid_offer_ending:${task.id}:${dateKey(task.end_date)}`, expiresAt: localDayEnd(task.end_date, local.timezone) }
-      );
-      created = created ?? n;
-    }
-    return created;
   },
 };
 
@@ -757,9 +621,6 @@ export const SCHEDULED_NOTIFICATION_JOBS = [
   dailyMotivation,
   rewardExpiring,
   newQuest,
-  paidQuestLaunch,
-  paidTaskExpiring,
-  paidOfferEnding,
   leaderboardDigest,
   winBack,
   onboardingNudge,

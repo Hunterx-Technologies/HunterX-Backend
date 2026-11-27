@@ -7,9 +7,6 @@ import { bumpDailyStreak, getStreakRiskStatus, reconcileStreak } from './streakS
 import { checkLevelUp } from './xpService.js';
 import { toApiReward, grantTaskSpecialCard } from './rewardService.js';
 import { syncLeaderboardMember } from './leaderboardService.js';
-import {
-  getLockedTasks, getActivePurchase, markPurchaseCompleted, getCompletedPaidTaskIds,
-} from './taskPurchaseService.js';
 import { createNotification } from './notificationService.js';
 import { deleteImages, ownPublicIdFromUrl } from './imageUploadService.js';
 import { logError } from '../utils/logger.js';
@@ -26,25 +23,17 @@ const PERIOD_DAYS = { WEEKLY: 7, MONTHLY: 30 };
 
 // The period a task's completion is tracked against — { start, end }.
 // Daily tasks: today. WEEKLY / MONTHLY: rolling 7 / 30-day blocks counted
-// from when the task started for this user (tasks.start_date for free
-// tasks, the purchase day for paid ones), so a 7-day window running Wed ->
-// Tue is one period (one completion), not two calendar weeks. `end` is
-// capped at the last day the user has the task (end_date / access_end).
+// from tasks.start_date, so a 7-day window running Wed -> Tue is one
+// period (one completion), not two calendar weeks. `end` is capped at the
+// task's end_date.
 // period.start is the task_completions.schedule_date key.
 export async function getTaskPeriod(bUserId, task, today = null) {
   today ??= getLocalDateOnly(await getUserTimezone(bUserId));
   const length = PERIOD_DAYS[task.task_type];
   if (!length) return { start: today, end: today };
 
-  let anchor = task.start_date ?? today;
-  let lastDay = task.end_date;
-  if (task.is_paid) {
-    const purchase = await getActivePurchase(bUserId, task.id, today);
-    if (purchase) {
-      anchor  = purchase.access_start;
-      lastDay = purchase.access_end;
-    }
-  }
+  const anchor = task.start_date ?? today;
+  const lastDay = task.end_date;
   const elapsedDays = Math.max(0, Math.floor((today.getTime() - anchor.getTime()) / MS_PER_DAY));
   const start = new Date(anchor.getTime() + Math.floor(elapsedDays / length) * length * MS_PER_DAY);
   let end = new Date(start.getTime() + (length - 1) * MS_PER_DAY);
@@ -114,44 +103,38 @@ export async function getTodayTasks(userId, overrideGender = null) {
     await assignDailyTasks(bUserId, todayDate);
   }
 
-  // These three reads are independent of each other (today's rows are
-  // already assigned above) — run them together.
-  const [dailySchedule, periodSchedule, completedPaid] = await Promise.all([
+  // These reads are independent of each other (today's rows are already
+  // assigned above) — run them together. Paid tasks (tasks.is_paid) are
+  // never listed.
+  const [dailySchedule, periodSchedule] = await Promise.all([
     // Daily: whatever was assigned to this user for today.
     prisma.task_schedule.findMany({
       where: {
         user_id:     bUserId,
         active_date: todayDate,
-        tasks:       { is_active: true, task_type: { in: DAILY_TYPES } },
+        tasks:       { is_active: true, is_paid: false, task_type: { in: DAILY_TYPES } },
       },
       include: { tasks: true },
     }),
-    // Weekly + monthly: assigned every day of the task's window (or the
-    // user's access window, if paid), so today's row is enough.
+    // Weekly + monthly: assigned every day of the task's window, so
+    // today's row is enough.
     prisma.task_schedule.findMany({
       where: {
         user_id:     bUserId,
         active_date: todayDate,
-        tasks:       { is_active: true, task_type: { in: ['WEEKLY', 'MONTHLY'] } },
+        tasks:       { is_active: true, is_paid: false, task_type: { in: ['WEEKLY', 'MONTHLY'] } },
       },
       include: { tasks: true },
     }),
-    // A paid task the user has COMPLETED is closed for them — hidden even
-    // though today's task_schedule row still exists.
-    getCompletedPaidTaskIds(bUserId),
   ]);
-  const eligible = [...dailySchedule, ...periodSchedule]
-    .map(s => s.tasks)
-    .filter(t => !completedPaid.has(t.id));
+  const eligible = [...dailySchedule, ...periodSchedule].map(s => s.tasks);
 
-  // Only paid weekly/monthly tasks hit the database here; resolve them together.
   const periods = await Promise.all(eligible.map(task => getTaskPeriod(bUserId, task, todayDate)));
   const periodByTask = new Map(eligible.map((task, i) => [task.id, periods[i]]));
 
   const periodKeys = [...new Set([...periodByTask.values()].map(p => p.start.getTime()))];
-  // The completions, the locked (for-sale) tasks and the streak status don't
-  // depend on each other either.
-  const [completions, lockedTasks, streak, progression] = await Promise.all([
+  // The completions and the streak status don't depend on each other either.
+  const [completions, streak, progression] = await Promise.all([
     prisma.task_completions.findMany({
       where: {
         user_id:       bUserId,
@@ -159,7 +142,6 @@ export async function getTodayTasks(userId, overrideGender = null) {
         schedule_date: { in: periodKeys.map(t => new Date(t)) },
       },
     }),
-    getLockedTasks(bUserId, todayDate),
     getStreakRiskStatus(bUserId),
     prisma.user_progression.findUnique({
       where:  { user_id: bUserId },
@@ -196,10 +178,9 @@ export async function getTodayTasks(userId, overrideGender = null) {
       target_unit:      task.target_unit,
       is_recurring:     task.is_recurring,
       // null for DAILY_FIXED (no admin-set window); otherwise the task's
-      // window — for paid tasks, when the offer runs (see adminTaskService.js)
+      // window (see adminTaskService.js)
       start_date:       task.start_date ? dateKey(task.start_date) : null,
       end_date:         task.end_date ? dateKey(task.end_date) : null,
-      is_paid:          task.is_paid,
       // Not a DB value — PENDING just means "no completion row yet".
       // Proof tasks add IN_REVIEW / RESUBMIT / REJECTED (see taskProofService.js).
       status:           completion?.status ?? 'PENDING',
@@ -226,16 +207,6 @@ export async function getTodayTasks(userId, overrideGender = null) {
   const weekly  = sortByXpDesc(eligible.filter(t => t.task_type === 'WEEKLY')).map(withPeriod);
   const monthly = sortByXpDesc(eligible.filter(t => t.task_type === 'MONTHLY')).map(withPeriod);
 
-  // Paid tasks (any type) on sale that this user hasn't bought — shown with
-  // a buy button until end_date, not completable (no task_schedule row)
-  // and not in XP totals. Buying unlocks one full period (1 / 7 / 30 days)
-  // from that day, even past end_date.
-  const locked = sortByXpDesc(lockedTasks).map(task => ({
-    ...serialize(task),
-    status:        'LOCKED',
-    price:         Number(task.price),
-    currency:      task.currency,
-  }));
 
   return {
     date:               dateKey(todayDate),
@@ -243,7 +214,6 @@ export async function getTodayTasks(userId, overrideGender = null) {
     daily,
     weekly,
     monthly,
-    locked,
     daily_xp_earned:    daily.reduce((s, t) => s + t.xp_earned, 0),
     daily_xp_possible:  daily.reduce((s, t) => s + t.xp_reward, 0),
     weekly_xp_earned:   weekly.reduce((s, t) => s + t.xp_earned, 0),
@@ -362,7 +332,7 @@ async function assertAssignedToUser(bUserId, task) {
 // Everything a completion pays out, inside the caller's transaction (which
 // must hold the user's user_progression row lock): the XP delta, any
 // level-ups (and their scratch cards), the task's special-reward card on
-// COMPLETED, and closing a paid task's purchase. Shared by
+// COMPLETED. Shared by
 // setTaskCompletion and proof approval (taskProofService.js), so an
 // approved proof pays exactly what a direct completion would.
 export async function payCompletion(tx, bUserId, task, { status, delta }) {
@@ -404,19 +374,6 @@ export async function payCompletion(tx, bUserId, task, { status, delta }) {
     specialReward = await grantTaskSpecialCard(tx, bUserId, task);
   }
 
-  // Completing a paid task closes the purchase: the reward is claimed,
-  // and the task is no longer assigned, listed, or offered to this user.
-  if (task.is_paid && status === 'COMPLETED') {
-    const closed = await markPurchaseCompleted(tx, bUserId, task.id);
-    if (closed) {
-      await createNotification(
-        tx, bUserId, 'QUEST_COMPLETED',
-        `🏆 Premium quest cleared: ${task.title}`,
-        `+${task.xp_reward} XP earned. Well hunted, Hunter.`,
-        { event: 'PAID_QUEST_COMPLETED', task_id: String(task.id), xp: task.xp_reward }
-      );
-    }
-  }
 
   return { levelRewards, levelUp, specialReward };
 }

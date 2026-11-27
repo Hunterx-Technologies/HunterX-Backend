@@ -1,13 +1,12 @@
 // src/services/questNotificationService.js — Announcing admin-created
-// quests (free DAILY_ADMIN / WEEKLY / MONTHLY and paid tasks) to users.
+// quests (DAILY_ADMIN / WEEKLY / MONTHLY) to users.
 //
 // The morning scheduled jobs (scheduledNotificationJobs.js: new_quest at
-// 07:00, paid_quest_launch at 08:00, each user's local time) cover
+// 07:00, each user's local time) covers
 // everything starting on a given day as long as it exists by then. This service covers what those
 // jobs can't see:
 //   - a task created (or moved to start today) after its job ran — announced
 //     right away instead of never (the next morning it's no longer "new")
-//   - a paid offer coming back on sale after an admin extends end_date
 // Each announcement uses a per-task dedupe key, and new_quest skips tasks
 // already announced this way, so nobody hears about the same task twice.
 
@@ -19,7 +18,6 @@ import { info, logError } from '../utils/logger.js';
 import { countryForTimeZone, isTaskAvailableIn } from '../utils/region.js';
 
 const NEW_QUEST_SLOT_H  = 7; // new_quest runs at 07:00 local
-const PAID_LAUNCH_SLOT_H = 8; // paid_quest_launch runs at 08:00 local
 
 export const QUEST_LABELS = {
   DAILY_ADMIN: "Today's quest",
@@ -40,26 +38,6 @@ export function newQuestKey(taskId) {
   return `new_quest_task:${taskId}`;
 }
 
-export function paidLaunchKey(task) {
-  return `paid_quest_launch:${task.id}:${dateKey(task.start_date)}`;
-}
-
-export function isOnSale(task, date) {
-  return Boolean(
-    task.is_paid && task.is_active && task.start_date &&
-    task.start_date.getTime() <= date.getTime() &&
-    (!task.end_date || task.end_date.getTime() >= date.getTime())
-  );
-}
-
-export function paidLaunchMessage(task) {
-  const label = QUEST_LABELS[task.task_type] ?? 'Quest';
-  return {
-    title: `🔒 New premium quest: ${task.title}`,
-    body:  `${label} · +${task.xp_reward} XP · ₹${Number(task.price)}. Available until ${formatDay(task.end_date)}.`,
-  };
-}
-
 // Users who can receive a push: finished onboarding, not banned, a device
 // registered. DAILY_ADMIN subset targeting (task_admin_targets) narrows it.
 async function audience(task) {
@@ -73,8 +51,6 @@ async function audience(task) {
       is_banned:        false,
       user_push_tokens: { some: {} },
       ...(targets.length > 0 ? { id: { in: targets.map((t) => t.user_id) } } : {}),
-      // Paid: never pitch the offer to someone who already bought it.
-      ...(task.is_paid ? { task_purchases: { none: { task_id: task.id, status: 'PAID' } } } : {}),
     },
     select: { id: true },
   });
@@ -117,26 +93,8 @@ function announcementFor(saved, existing, tz, now) {
   const slotPassed  = (hour) => getLocalTime(tz, now).hour >= hour;
   const startsToday = dateKey(saved.start_date) === dateKey(today);
 
-  if (saved.is_paid) {
-    const nowOnSale = isOnSale(saved, today);
-    const wasOnSale = existing ? isOnSale(existing, today) : false;
-    if (!nowOnSale || wasOnSale) return null;
-
-    // Offered before (started on an earlier day) → it's coming back.
-    if (existing && existing.start_date.getTime() < today.getTime()) {
-      return {
-        title:     `${saved.title} is back`,
-        body:      `This premium quest is on offer again until ${formatDay(saved.end_date)}.`,
-        event:     'PAID_QUEST_BACK',
-        dedupeKey: `paid_quest_back:${saved.id}:${dateKey(saved.end_date)}`,
-      };
-    }
-    // Starts today and missed the 08:00 launch job → launch now.
-    if (startsToday && slotPassed(PAID_LAUNCH_SLOT_H)) {
-      return { ...paidLaunchMessage(saved), event: 'PAID_QUEST_LAUNCH', dedupeKey: paidLaunchKey(saved) };
-    }
-    return null;
-  }
+  // Paid tasks are never offered to hunters.
+  if (saved.is_paid) return null;
 
   // Free task: only the "starts today, after 07:00" case needs help.
   if (!startsToday || !slotPassed(NEW_QUEST_SLOT_H)) return null;

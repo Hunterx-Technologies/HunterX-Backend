@@ -117,12 +117,12 @@ test('deactivating leaves today\'s rows alone (the list hides inactive tasks)', 
   assert.deepEqual(onToday(), [1n]);
 });
 
-test('paid tasks are left to purchases', async () => {
+test('paid tasks are never live, so they come off today\'s lists', async () => {
   fake.models.tasks.rows.push(task({ is_routine: false, is_paid: true, price: 99, start_date: today, end_date: tomorrow }));
-  fake.models.task_schedule.rows.push({ user_id: 1n, task_id: 5n, active_date: today }); // a buyer
+  fake.models.task_schedule.rows.push({ user_id: 1n, task_id: 5n, active_date: today });
 
-  assert.deepEqual(await syncTaskForToday(5n, today), { added: 0, removed: 0 });
-  assert.deepEqual(onToday(), [1n]);
+  assert.deepEqual(await syncTaskForToday(5n, today), { added: 0, removed: 1 });
+  assert.deepEqual(onToday(), []);
 });
 
 // Region-limited tasks (tasks.regions): a hunter's country is their time

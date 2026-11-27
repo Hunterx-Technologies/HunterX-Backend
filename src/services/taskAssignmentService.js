@@ -93,33 +93,16 @@ export async function selectedRoutineIds(userId, activeIds, client = prisma) {
 export async function assignDailyTasks(userId, date, shared = null) {
   const bUserId = typeof userId === 'bigint' ? userId : BigInt(userId);
 
-  const [{ routine, adminDated }, purchased, country] = await Promise.all([
+  const [{ routine, adminDated }, country] = await Promise.all([
     shared ?? loadSharedTasks(date),
-    // 3. Paid tasks this user bought, whose access window (purchase day ..
-    //    their access_end, see taskPurchaseService.js) covers this date and
-    //    that they haven't already completed.
-    prisma.task_purchases.findMany({
-      where: {
-        user_id:      bUserId,
-        status:       'PAID',
-        completed_at: null,
-        access_start: { lte: date },
-        access_end:   { gte: date },
-        tasks:        { is_active: true },
-      },
-      select: { task_id: true },
-    }),
     // Region-limited tasks (tasks.regions) only go to hunters whose time
-    // zone is in one of their countries (utils/region.js). Purchases are
-    // kept whatever the region: the hunter paid for them.
+    // zone is in one of their countries (utils/region.js).
     getUserCountry(bUserId),
   ]);
   const inRegion = (t) => isTaskAvailableIn(t, country);
 
   // The routine tasks this user hasn't turned off.
   const routineIds = await selectedRoutineIds(bUserId, routine.filter(inRegion).map(t => t.id));
-
-  const purchasedIds = purchased.map(p => p.task_id);
 
   const eligibleAdminIds = adminDated
     .filter(inRegion)
@@ -129,7 +112,6 @@ export async function assignDailyTasks(userId, date, shared = null) {
   const taskIds = [
     ...routineIds,
     ...eligibleAdminIds,
-    ...purchasedIds,
   ];
 
   if (taskIds.length === 0) return { assigned: 0 };
@@ -157,13 +139,11 @@ export async function assignDailyTasks(userId, date, shared = null) {
 //   - live today → added for every hunter the nightly cron would give it
 //     to (routine: everyone who hasn't turned it off; admin-dated: everyone,
 //     or its targets)
-//   - still active but no longer live today (dates moved, made paid) →
+//   - still active but no longer live today (dates moved) →
 //     taken off today's lists, except for hunters who already completed,
 //     partly did or skipped it this period, so progress and streaks stand
 //   - deactivated → left alone: the list query hides inactive tasks, and
 //     switching it back on the same day restores it as it was
-// Paid tasks reach buyers through their purchase (trigger 3 above), so
-// they're never added or removed here.
 // ─────────────────────────────────────────────────────────────
 
 const ADMIN_DATED_TYPES = ['DAILY_ADMIN', 'WEEKLY', 'MONTHLY'];
@@ -268,8 +248,6 @@ async function syncTaskOn(task, date, onlyIds) {
     }
     return { added, removed };
   }
-
-  if (task.is_paid) return { added: 0, removed: 0 };
 
   return { added: 0, removed: await removeFromToday(task, date, within) };
 }

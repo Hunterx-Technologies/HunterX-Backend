@@ -34,8 +34,6 @@ export const NOTIFICATION_TYPES = {
   FEEDBACK_UPDATE:    { setting: null,                         channel: 'system',    url: '/feedback',       capped: false, quietHours: true },
   HEALTH_SYNC:        { setting: 'notify_task_reminders',      channel: 'system',    url: '/(tabs)/metrics', capped: true,  quietHours: true },
   WIN_BACK:           { setting: 'notify_daily_motivation',    channel: 'reminders', url: '/(tabs)',         capped: true,  quietHours: true },
-  PURCHASE_CONFIRMED: { setting: null,                         channel: 'system',    url: '/(tabs)',         capped: false, quietHours: false },
-  PAID_TASK_EXPIRING: { setting: 'notify_task_reminders',      channel: 'reminders', url: '/(tabs)',         capped: false, quietHours: true },
   QUEST_COMPLETED:    { setting: 'notify_level_up',            channel: 'rewards',   url: '/(tabs)',         capped: false, quietHours: true },
   DAY_COMPLETE:       { setting: 'notify_streak_milestones',   channel: 'streaks',   url: '/(tabs)',         capped: false, quietHours: true },
   ACCOUNT_UPDATE:     { setting: null,                         channel: 'system',    url: '/(tabs)',         capped: false, quietHours: false },
