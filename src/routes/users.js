@@ -12,6 +12,7 @@ import { deleteUserAccount } from '../services/accountDeletionService.js';
 import * as xpService from '../services/xpService.js';
 import * as rewardService from '../services/rewardService.js';
 import { handleEmailChange } from './emailChange.js';
+import { HUNTER_NAME_ERROR } from '../utils/hunterName.js';
 
 const router = Router();
 
@@ -25,6 +26,8 @@ const handleUpdateProfile = async (req, res, next) => {
       return error(res, 'User not found', 404);
     if (err.message === 'INVALID_NAME')
       return error(res, 'Name cannot be empty', 400);
+    if (err.message === 'INVALID_NAME_CHARS')
+      return error(res, HUNTER_NAME_ERROR, 400, 'INVALID_NAME');
     if (err.message === 'NAME_TOO_LONG')
       return error(res, 'Name cannot exceed 100 characters', 400);
     if (err.message === 'INVALID_GENDER')

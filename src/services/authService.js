@@ -43,6 +43,7 @@ function bannedError(user) {
   return err;
 }
 import { getLevelRows } from './levelsCache.js';
+import { HUNTER_NAME_RE } from '../utils/hunterName.js';
 
 // Expo/React Native apps get Google ID tokens issued for different
 // client IDs per platform (web/iOS/Android), so verifyIdToken() must
@@ -1356,6 +1357,12 @@ export async function updateUserProfile(userId, payload = {}) {
     }
     if (trimmed.length > 100) {
       throw new Error('NAME_TOO_LONG');
+    }
+    // A new name must be letters only (utils/hunterName.js). Sending back
+    // the name the account already has is fine, so names from before the
+    // rule are kept as they are, never renamed.
+    if (trimmed !== currentUser.name && !HUNTER_NAME_RE.test(trimmed)) {
+      throw new Error('INVALID_NAME_CHARS');
     }
     userUpdates.name = trimmed;
   }
