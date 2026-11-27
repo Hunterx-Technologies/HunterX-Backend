@@ -7,13 +7,14 @@ import { createFakePrisma, model } from './support/fakePrisma.js';
 delete process.env.REDIS_URL;
 
 const fake = createFakePrisma();
-for (const name of ['reward_triggers', 'reward_coupons', 'levels', 'tasks']) fake.models[name] = model([]);
+for (const name of ['reward_triggers', 'reward_coupons', 'levels', 'tasks', 'reward_allocations']) fake.models[name] = model([]);
 
 // The fake doesn't know Prisma's compound unique key or groupBy.
 const triggers = fake.models.reward_triggers;
 const plainFindUnique = triggers.findUnique;
 triggers.findUnique = ({ where }) => plainFindUnique({ where: where.kind_value ?? where });
 fake.models.user_rewards.groupBy = async () => [];
+fake.models.reward_allocations.groupBy = async () => []; // lifetime figures (listTriggers)
 
 mock.module(new URL('../src/config/prisma.js', import.meta.url).href, { defaultExport: fake.client });
 mock.module(new URL('../src/services/imageUploadService.js', import.meta.url).href, {

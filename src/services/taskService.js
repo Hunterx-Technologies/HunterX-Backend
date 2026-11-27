@@ -452,7 +452,7 @@ export async function setTaskCompletion(userId, taskId, { status, progressValue 
                   : status === 'PARTIAL'  ? task.xp_partial
                   : /* SKIPPED */           0;
 
-  let unlocked = { streak_milestone: null, rewards: [] };
+  let unlocked = { streak_milestone: null, rewards: [], reward_allocations: [] };
   let levelRewards = [];
   let levelUp = null;
   let specialReward = null;
@@ -556,6 +556,11 @@ export async function setTaskCompletion(userId, taskId, { status, progressValue 
     // (that's revealed by POST /api/rewards/:id/scratch).
     rewards_earned:   [...levelRewards, ...unlocked.rewards, ...(specialReward ? [specialReward] : [])].map((r) => toApiReward(r)),
     streak_milestone: unlocked.streak_milestone,
+    // The streak reward's coupon allocation, when this completion reached
+    // a streak that has one: [{ category: 'STREAK_7', assigned: true,
+    // reward_id }] or [{ …, assigned: false, reason: 'NO_ALLOCATION_AVAILABLE' }].
+    // Empty when no streak reward was considered.
+    reward_allocations: unlocked.reward_allocations,
     // The level-up screen's content when this completion raised the level
     // (only the final level if several were gained), else null.
     level_up:         levelUp,
@@ -599,7 +604,7 @@ export async function submitTaskProof(userId, taskId, proofUrls) {
   const periodDate = (await getTaskPeriod(bUserId, task)).start;
   const key = { user_id_task_id_schedule_date: { user_id: bUserId, task_id: bTaskId, schedule_date: periodDate } };
 
-  let unlocked = { streak_milestone: null, rewards: [] };
+  let unlocked = { streak_milestone: null, rewards: [], reward_allocations: [] };
   let replaced = [];
   const completion = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT 1 FROM user_progression WHERE user_id = ${bUserId} FOR UPDATE`;
@@ -655,6 +660,7 @@ export async function submitTaskProof(userId, taskId, proofUrls) {
     // cards follow on approval.
     rewards_earned:   unlocked.rewards.map((r) => toApiReward(r)),
     streak_milestone: unlocked.streak_milestone,
+    reward_allocations: unlocked.reward_allocations, // as in setTaskCompletion
   };
 }
 

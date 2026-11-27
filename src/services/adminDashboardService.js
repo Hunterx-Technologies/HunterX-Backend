@@ -407,10 +407,17 @@ const COUPON_SORTS = {
   user:    Prisma.sql`LOWER(user_name) ASC, at DESC NULLS LAST, id DESC`,
 };
 
+export const NO_PARTNER = 'Not assigned';
+
 function couponCards(now) {
   return Prisma.sql`
     SELECT ur.id, COALESCE(ur.coupon_code, '—') AS code,
-           COALESCE(pt.name, rc.product_name, rc.title, ur.reward_text, 'HunterX') AS partner,
+           -- The partner is reward_partners.name, linked only through the old
+           -- reward_pool. Coupons (reward_coupons) have no partner of their
+           -- own, so their cards show NO_PARTNER rather than a stand-in such
+           -- as the coupon's title or product.
+           COALESCE(pt.name, ${NO_PARTNER}) AS partner,
+           COALESCE(rc.title, ur.reward_text, '—') AS coupon_title,
            ${nameSql('u')} AS user_name, ur.status::text AS status,
            ur.assigned_at, ur.claimed_at, ur.expires_at,
            (ur.status::text <> 'CLAIMED'
@@ -432,11 +439,11 @@ export async function getCouponActivityLog(query = {}) {
   const cards = couponCards(now);
   const partner = typeof query.partner === 'string' && query.partner && query.partner !== 'all' ? query.partner : null;
   const events = Prisma.sql`
-    SELECT id || '_issued' AS id, code, partner, user_name, 'issued' AS action, assigned_at AS at FROM cards WHERE assigned_at IS NOT NULL
+    SELECT id || '_issued' AS id, code, partner, coupon_title, user_name, 'issued' AS action, assigned_at AS at FROM cards WHERE assigned_at IS NOT NULL
     UNION ALL
-    SELECT id || '_redeemed', code, partner, user_name, 'redeemed', claimed_at FROM cards WHERE status = 'CLAIMED' AND claimed_at IS NOT NULL
+    SELECT id || '_redeemed', code, partner, coupon_title, user_name, 'redeemed', claimed_at FROM cards WHERE status = 'CLAIMED' AND claimed_at IS NOT NULL
     UNION ALL
-    SELECT id || '_expired', code, partner, user_name, 'expired', expires_at FROM cards WHERE is_expired AND expires_at IS NOT NULL`;
+    SELECT id || '_expired', code, partner, coupon_title, user_name, 'expired', expires_at FROM cards WHERE is_expired AND expires_at IS NOT NULL`;
   const source = Prisma.sql`
     WITH cards AS (${cards}), events AS (${events})
     SELECT *, ${isoSql(Prisma.raw('at'))} AS at_iso FROM events
@@ -450,6 +457,7 @@ export async function getCouponActivityLog(query = {}) {
     id: row.id,
     code: row.code,
     partner: row.partner,
+    couponTitle: row.coupon_title,
     userName: row.user_name,
     action: row.action,
     date: row.at_iso ?? new Date().toISOString(),

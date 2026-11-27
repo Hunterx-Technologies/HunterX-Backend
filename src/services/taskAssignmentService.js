@@ -20,6 +20,7 @@
 import prisma from '../config/prisma.js';
 import { getLocalDateOnly } from '../utils/userClock.js';
 import { DEFAULT_TIMEZONE } from '../utils/timezone.js';
+import { countryForTimeZone, getUserCountry, isTaskAvailableIn } from '../utils/region.js';
 
 // The routine + admin-dated task lists are the same for every user on a
 // given date — the nightly cron loads them once (loadSharedTasks) and
@@ -31,7 +32,7 @@ export async function loadSharedTasks(date) {
     //    do); assignDailyTasks keeps only the ones each user selected.
     prisma.tasks.findMany({
       where: routineTaskWhere(date),
-      select: { id: true },
+      select: { id: true, regions: true },
     }),
     // 2. Admin-created free DAILY_ADMIN / WEEKLY / MONTHLY tasks whose
     //    [start_date, end_date] window covers this date — every type is
@@ -52,6 +53,7 @@ export async function loadSharedTasks(date) {
       },
       select: {
         id: true,
+        regions: true,
         task_admin_targets: { select: { user_id: true } },
       },
     }),
@@ -91,7 +93,7 @@ export async function selectedRoutineIds(userId, activeIds, client = prisma) {
 export async function assignDailyTasks(userId, date, shared = null) {
   const bUserId = typeof userId === 'bigint' ? userId : BigInt(userId);
 
-  const [{ routine, adminDated }, purchased] = await Promise.all([
+  const [{ routine, adminDated }, purchased, country] = await Promise.all([
     shared ?? loadSharedTasks(date),
     // 3. Paid tasks this user bought, whose access window (purchase day ..
     //    their access_end, see taskPurchaseService.js) covers this date and
@@ -107,14 +109,20 @@ export async function assignDailyTasks(userId, date, shared = null) {
       },
       select: { task_id: true },
     }),
+    // Region-limited tasks (tasks.regions) only go to hunters whose time
+    // zone is in one of their countries (utils/region.js). Purchases are
+    // kept whatever the region: the hunter paid for them.
+    getUserCountry(bUserId),
   ]);
+  const inRegion = (t) => isTaskAvailableIn(t, country);
 
   // The routine tasks this user hasn't turned off.
-  const routineIds = await selectedRoutineIds(bUserId, routine.map(t => t.id));
+  const routineIds = await selectedRoutineIds(bUserId, routine.filter(inRegion).map(t => t.id));
 
   const purchasedIds = purchased.map(p => p.task_id);
 
   const eligibleAdminIds = adminDated
+    .filter(inRegion)
     .filter(t => t.task_admin_targets.length === 0 || t.task_admin_targets.some(x => x.user_id === bUserId))
     .map(t => t.id);
 
@@ -178,9 +186,11 @@ export function isTaskLiveOn(task, date) {
 async function audienceFor(task) {
   const users = await prisma.users.findMany({
     where:  { onboarding_done: true, is_banned: false },
-    select: { id: true },
+    select: { id: true, user_settings: { select: { timezone: true } } },
   });
-  let ids = users.map((u) => u.id);
+  let ids = users
+    .filter((u) => isTaskAvailableIn(task, countryForTimeZone(u.user_settings?.timezone ?? DEFAULT_TIMEZONE)))
+    .map((u) => u.id);
 
   if (task.is_routine) {
     const off = await prisma.user_routine_tasks.findMany({
@@ -249,16 +259,30 @@ async function syncTaskOn(task, date, onlyIds) {
       });
       added += count;
     }
-    return { added, removed: 0 };
+    // Region-limited (an edit may have narrowed it): hunters outside its
+    // countries lose it, under the same "not acted on yet" rule as below.
+    let removed = 0;
+    if (task.regions?.length) {
+      const audience = new Set(userIds);
+      removed = await removeFromToday(task, date, (id) => within(id) && !audience.has(id));
+    }
+    return { added, removed };
   }
 
   if (task.is_paid) return { added: 0, removed: 0 };
 
+  return { added: 0, removed: await removeFromToday(task, date, within) };
+}
+
+// Takes `task` off `date`'s lists for the hunters `pick(userId)` selects,
+// except those who already acted on it this period. Returns rows removed.
+async function removeFromToday(task, date, pick) {
   const onToday = await prisma.task_schedule.findMany({
     where:  { task_id: task.id, active_date: date },
     select: { user_id: true },
   });
-  if (onToday.length === 0) return { added: 0, removed: 0 };
+  const candidates = onToday.map((r) => r.user_id).filter(pick);
+  if (candidates.length === 0) return 0;
 
   // Acted on this period: a completion row (COMPLETED / PARTIAL / SKIPPED /
   // proof in review) dated within the task's current period window.
@@ -268,11 +292,11 @@ async function syncTaskOn(task, date, onlyIds) {
     select: { user_id: true },
   });
   const keep   = new Set(acted.map((c) => c.user_id));
-  const remove = onToday.map((r) => r.user_id).filter((id) => within(id) && !keep.has(id));
-  if (remove.length === 0) return { added: 0, removed: 0 };
+  const remove = candidates.filter((id) => !keep.has(id));
+  if (remove.length === 0) return 0;
 
   const { count } = await prisma.task_schedule.deleteMany({
     where: { task_id: task.id, active_date: date, user_id: { in: remove } },
   });
-  return { added: 0, removed: count };
+  return count;
 }

@@ -26,6 +26,7 @@ import { assignDailyTasks } from './taskAssignmentService.js';
 import { createNotification } from './notificationService.js';
 import { formatDay } from './questNotificationService.js';
 import { logError } from '../utils/logger.js';
+import { getUserCountry, isTaskAvailableIn } from '../utils/region.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Days of access a purchase buys: one full period of the task's type, so a
@@ -110,6 +111,8 @@ export async function createPendingPurchase(userId, taskId, { provider = null } 
   if (!task) throw new Error('TASK_NOT_FOUND');
   if (!task.is_paid) throw new Error('TASK_NOT_PAID');
   if (!onSaleOn(task, today)) throw new Error('TASK_NOT_ON_SALE');
+  // Region-limited offer (tasks.regions): only sold where it's listed.
+  if (!isTaskAvailableIn(task, await getUserCountry(bUserId))) throw new Error('TASK_NOT_IN_REGION');
   const existing = await prisma.task_purchases.findFirst({
     where:  { user_id: bUserId, task_id: task.id, ...activeOrCompleted(today) },
     select: { completed_at: true },
@@ -174,10 +177,10 @@ export async function markPurchasePaid(purchaseId, { paymentRef = null } = {}) {
 }
 
 // Paid tasks on sale today that this user hasn't got access to — shown
-// locked on the task list.
+// locked on the task list. Region-limited offers only to hunters in them.
 export async function getLockedTasks(bUserId, date = null) {
   date ??= await getUserToday(bUserId);
-  return prisma.tasks.findMany({
+  const [tasks, country] = await Promise.all([prisma.tasks.findMany({
     where: {
       is_active:  true,
       is_paid:    true,
@@ -186,7 +189,8 @@ export async function getLockedTasks(bUserId, date = null) {
       task_purchases: { none: { user_id: bUserId, ...activeOrCompleted(date) } },
     },
     orderBy: { created_at: 'desc' },
-  });
+  }), getUserCountry(bUserId)]);
+  return tasks.filter((t) => isTaskAvailableIn(t, country));
 }
 
 // Nightly: a paid task whose sale has ended (end_date passed) is flipped
