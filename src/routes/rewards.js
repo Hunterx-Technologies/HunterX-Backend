@@ -18,7 +18,7 @@ const REWARD_ERRORS = {
   REWARD_EXPIRED:       [409, 'This reward has expired'],
   REWARD_USED:          [409, 'This reward has already been used'],
   REWARD_NOT_SCRATCHED: [409, 'Scratch this card before using it'],
-  NO_COUPON_AVAILABLE:  [422, 'Rewards are being restocked. Try again later.'],
+  NO_COUPON_AVAILABLE:  [422, 'This card has no reward to reveal.'],
   INVALID_TAB:          [400, `tab must be one of: ${rewardService.REWARD_TABS.join(', ')}`],
   INVALID_CURSOR:       [400, 'Invalid cursor'],
 };
@@ -69,8 +69,9 @@ router.post('/:id/seen', verifyToken, rewardLimiter, async (req, res, next) => {
 
 // ── POST /api/rewards/:id/scratch ──────────────────────────
 // Reveals the prize. Idempotent: every call returns the same prize.
-// 409 REWARD_EXPIRED | REWARD_USED, 422 NO_COUPON_AVAILABLE (card stays
-// scratchable), 404 when it isn't the caller's reward.
+// 409 REWARD_EXPIRED | REWARD_USED, 422 NO_COUPON_AVAILABLE (a legacy
+// card that never got a coupon; hidden from the app), 404 when it isn't
+// the caller's reward.
 router.post('/:id/scratch', verifyToken, blockPendingDeletion, rewardLimiter, async (req, res, next) => {
   try {
     const reward = await rewardService.scratchReward(req.user.id, req.params.id);

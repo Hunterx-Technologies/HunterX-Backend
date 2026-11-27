@@ -16,6 +16,7 @@ import { createNotification } from './notificationService.js';
 import { getLocalTime } from '../utils/timezone.js';
 import { getLocalDateOnly, getUserTimezones, localDayEnd } from '../utils/userClock.js';
 import { info, logError } from '../utils/logger.js';
+import { countryForTimeZone, isTaskAvailableIn } from '../utils/region.js';
 
 const NEW_QUEST_SLOT_H  = 7; // new_quest runs at 07:00 local
 const PAID_LAUNCH_SLOT_H = 8; // paid_quest_launch runs at 08:00 local
@@ -82,14 +83,17 @@ async function audience(task) {
 
 // `decide(tz)` → the announcement for a user in zone `tz`, or null to skip
 // them. Per user because "today" and "has 07:00 passed" depend on where
-// each hunter is.
+// each hunter is — and so does a region-limited task (tasks.regions),
+// announced only to hunters in its countries.
 async function fanOut(task, decide) {
   const userIds = await audience(task);
   const zones   = await getUserTimezones(userIds);
   let created = 0;
   let key = null;
   for (const userId of userIds) {
-    const msg = decide(zones.get(String(userId)));
+    const tz = zones.get(String(userId));
+    if (!isTaskAvailableIn(task, countryForTimeZone(tz))) continue;
+    const msg = decide(tz);
     if (!msg) continue;
     key = msg.dedupeKey;
     try {

@@ -13,6 +13,7 @@ import * as authService   from '../services/authService.js';
 import { parseRoutineTaskIds } from '../services/routineTaskService.js';
 import { revokeSession }  from '../services/sessionService.js';
 import { handleEmailChange } from './emailChange.js';
+import { hunterNameError, onboardingNameError, HUNTER_NAME_ERROR } from '../utils/hunterName.js';
 
 // Same rules everywhere a password is set (register, reset, change).
 function passwordRulesError(res, password) {
@@ -140,6 +141,11 @@ router.post('/register', authLimiter, async (req, res, next) => {
       }
     }
 
+    // The hunter name: letters only (utils/hunterName.js). Checked before
+    // anything is created, so a rejected name never leaves an account behind.
+    const nameError = (name !== undefined && name !== null && name !== '' ? hunterNameError(name) : null) ?? onboardingNameError(onboarding);
+    if (nameError) return error(res, nameError, 400, 'INVALID_NAME');
+
     const result = await authService.registerWithEmail(
       name, email, password, onboarding, referral_code, routineTaskIds
     );
@@ -220,6 +226,9 @@ router.post('/google', authLimiter, async (req, res, next) => {
       }
     }
 
+    const nameError = onboardingNameError(onboarding);
+    if (nameError) return error(res, nameError, 400, 'INVALID_NAME');
+
     const result = await authService.loginWithGoogle(idToken, onboarding, referral_code, routineTaskIds);
 
     return success(res, {
@@ -269,6 +278,9 @@ router.post('/apple', authLimiter, async (req, res, next) => {
           return error(res, `Invalid questionId ${a.questionId}`, 400);
       }
     }
+
+    const nameError = onboardingNameError(onboarding);
+    if (nameError) return error(res, nameError, 400, 'INVALID_NAME');
 
     const result = await authService.loginWithApple(idToken, nonce, onboarding, referral_code, routineTaskIds, authorizationCode);
 
@@ -468,6 +480,9 @@ router.post('/complete-onboarding', verifyToken, async (req, res, next) => {
         return error(res, `Invalid questionId ${a.questionId} — must be 1 to 10`, 400);
     }
 
+    const nameError = onboardingNameError(onboarding);
+    if (nameError) return error(res, nameError, 400, 'INVALID_NAME');
+
     const referral_code = req.body.referral_code ?? req.body.referralCode;
     const user = await authService.completeOnboarding(req.user.id, onboarding, routineTaskIds, referral_code);
 
@@ -515,6 +530,8 @@ const handleUpdateProfile = async (req, res, next) => {
       return error(res, 'User not found', 404);
     if (err.message === 'INVALID_NAME')
       return error(res, 'Name cannot be empty', 400);
+    if (err.message === 'INVALID_NAME_CHARS')
+      return error(res, HUNTER_NAME_ERROR, 400, 'INVALID_NAME');
     if (err.message === 'NAME_TOO_LONG')
       return error(res, 'Name cannot exceed 100 characters', 400);
     if (err.message === 'INVALID_GENDER')

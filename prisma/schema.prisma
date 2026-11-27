@@ -405,17 +405,23 @@ model reward_triggers {
   description    String?             @db.VarChar(500)
   /// Inactive = grants no new cards. Cards already granted stay with their owners.
   is_active      Boolean             @default(true)
+  /// Only completions at or after this moment are considered (no retroactive
+  /// allocation). null = not activated yet.
+  activated_at   DateTime?           @db.Timestamp(6)
   created_at     DateTime            @default(now()) @db.Timestamp(6)
   reward_coupons reward_coupons[]
   user_rewards   user_rewards[]
   tasks          tasks[]
+  allocations    reward_allocations[]
+  config_audit   reward_config_audit[]
 
   @@unique([kind, value])
 }
 
-// One prize a trigger's scratch card can land on. A trigger with several
-// active coupons picks one per user by weight at the moment it fires
-// (rewardService.js#pickCoupon). code is shared by every winner;
+// One prize a trigger's scratch card can land on. chance_percent is the
+// share of the trigger's eligible hunters this coupon targets; a trigger's
+// active coupons add up to at most 100 and the rest is unallocated
+// (rewardService.js#allocateTriggerCard). code is shared by every winner;
 // total_quantity caps how many get it (null = unlimited).
 model reward_coupons {
   id                     BigInt               @id @default(autoincrement())
@@ -426,7 +432,9 @@ model reward_coupons {
   discount_type          reward_discount_type
   discount_value         Decimal              @db.Decimal(10, 2)
   currency               String?              @db.VarChar(8)
+  /// Deprecated: the old relative draw weight. Kept for history, never read.
   weight                 Int                  @default(1)
+  chance_percent         Decimal              @default(0) @db.Decimal(5, 2)
   total_quantity         Int?
   awarded_count          Int                  @default(0)
   valid_from             DateTime?            @db.Timestamp(6)
@@ -443,8 +451,59 @@ model reward_coupons {
   updated_at             DateTime             @default(now()) @updatedAt @db.Timestamp(6)
   reward_triggers        reward_triggers      @relation(fields: [trigger_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   user_rewards           user_rewards[]
+  allocations            reward_allocations[]
+  config_audit           reward_config_audit[]
 
   @@index([trigger_id, is_active], map: "idx_reward_coupons_trigger")
+}
+
+// One eligible completion of a reward (trigger) by a hunter: a completion
+// at or after the trigger's activated_at by someone who hadn't reached it
+// before. Written in the completion's own transaction whether or not a
+// coupon was left, so a hunter is considered exactly once per reward and
+// period — never later. The rows since activated_at are the eligible
+// population the percentage targets are computed from.
+model reward_allocations {
+  id              BigInt                    @id @default(autoincrement())
+  trigger_id      BigInt
+  user_id         BigInt
+  period          Int                       @default(0)
+  completed_at    DateTime                  @db.Timestamp(6)
+  outcome         reward_allocation_outcome
+  coupon_id       BigInt?
+  user_reward_id  BigInt?                   @unique
+  created_at      DateTime                  @default(now()) @db.Timestamp(6)
+  reward_triggers reward_triggers           @relation(fields: [trigger_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users           users                     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  reward_coupons  reward_coupons?           @relation(fields: [coupon_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user_rewards    user_rewards?             @relation(fields: [user_reward_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([user_id, trigger_id, period], map: "uq_reward_allocations_user_trigger")
+  @@index([trigger_id, completed_at], map: "idx_reward_allocations_trigger_completed")
+  @@index([coupon_id], map: "idx_reward_allocations_coupon", where: raw("(coupon_id IS NOT NULL)"))
+}
+
+// Every admin change to a reward's configuration (activation, chances,
+// coupons, stock), with the values before and after.
+model reward_config_audit {
+  id              BigInt           @id @default(autoincrement())
+  trigger_id      BigInt?
+  coupon_id       BigInt?
+  admin_id        BigInt?
+  action          String           @db.VarChar(40)
+  before          Json?
+  after           Json?
+  created_at      DateTime         @default(now()) @db.Timestamp(6)
+  reward_triggers reward_triggers? @relation(fields: [trigger_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  reward_coupons  reward_coupons?  @relation(fields: [coupon_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  users           users?           @relation(fields: [admin_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([trigger_id, created_at], map: "idx_reward_config_audit_trigger")
+}
+
+enum reward_allocation_outcome {
+  ASSIGNED
+  NO_ALLOCATION_AVAILABLE
 }
 
 model subscriptions {
@@ -572,6 +631,8 @@ model tasks {
   is_paid            Boolean              @default(false)
   price              Decimal?             @db.Decimal(10, 2) // required when is_paid
   currency           String               @default("INR") @db.VarChar(3)
+  /// ISO 3166-1 alpha-2 countries the task is for (e.g. ["IN"]); empty = worldwide. A hunter's country comes from their time zone (src/utils/region.js).
+  regions            String[]             @default([]) @db.VarChar(2)
   is_active          Boolean              @default(true)
   created_by         BigInt?
   created_at         DateTime?            @default(now()) @db.Timestamp(6)
@@ -726,6 +787,7 @@ model user_rewards {
   reward_triggers   reward_triggers?      @relation(fields: [trigger_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   reward_coupons    reward_coupons?       @relation(fields: [coupon_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   users             users                 @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  allocation        reward_allocations?
 
   @@unique([user_id, trigger_id, period], map: "uq_user_rewards_user_trigger", where: raw("(trigger_id IS NOT NULL)"))
   @@index([expires_at], map: "idx_rewards_expires", where: raw("(status = 'ACTIVE'::reward_status)"))
@@ -833,6 +895,8 @@ model users {
   user_progression                                        user_progression?
   user_settings                                           user_settings?
   user_rewards                                            user_rewards[]
+  reward_allocations                                      reward_allocations[]
+  reward_config_audit                                     reward_config_audit[]
   user_routine_tasks                                      user_routine_tasks[]
   user_streak_milestones                                  user_streak_milestones[]
   dragon_stages                                           dragon_stages              @relation(fields: [dragon_stage], references: [stage_number], onDelete: NoAction, onUpdate: NoAction, map: "fk_users_dragon_stage")

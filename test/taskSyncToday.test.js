@@ -125,6 +125,34 @@ test('paid tasks are left to purchases', async () => {
   assert.deepEqual(onToday(), [1n]);
 });
 
+// Region-limited tasks (tasks.regions): a hunter's country is their time
+// zone's; no saved zone = the IST default, so India.
+function placeHunters() {
+  const zones = { 1n: 'Asia/Kolkata', 2n: 'Asia/Dubai', 3n: undefined };
+  for (const u of fake.models.users.rows)
+    if (zones[u.id] !== undefined) u.user_settings = { timezone: zones[u.id] };
+}
+
+test('a region-limited task only reaches hunters in its countries', async () => {
+  placeHunters();
+  fake.models.tasks.rows.push(task({ regions: ['IN'] }));
+
+  await syncTaskForToday(5n, today);
+  assert.deepEqual(onToday(), [1n, 3n]); // Dubai's hunter (2) is left out
+});
+
+test('narrowing a live task to a region takes it off other hunters\' lists unless they acted on it', async () => {
+  placeHunters();
+  fake.models.users.rows.push({ id: 6n, onboarding_done: true, is_banned: false, user_settings: { timezone: 'Europe/London' } });
+  fake.models.tasks.rows.push(task({ regions: ['IN'] }));
+  for (const user_id of [1n, 2n, 3n, 6n]) fake.models.task_schedule.rows.push({ user_id, task_id: 5n, active_date: today });
+  fake.models.task_completions.rows.push({ user_id: 6n, task_id: 5n, schedule_date: today, status: 'COMPLETED' });
+
+  const result = await syncTaskForToday(5n, today);
+  assert.deepEqual(result, { added: 0, removed: 1 });
+  assert.deepEqual(onToday(), [1n, 3n, 6n]); // London's hunter keeps the one they completed
+});
+
 test('isTaskLiveOn matches the nightly rules', () => {
   assert.equal(isTaskLiveOn(task(), today), true);
   assert.equal(isTaskLiveOn(task({ start_date: null }), today), true);           // built-in routine

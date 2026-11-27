@@ -8,29 +8,48 @@
 // taskService.js/xpService.js on task completion. Idempotent per
 // (user, milestone) via user_streak_milestones' unique constraint.
 //
-// ── Scratch cards ───────────────────────────────────────────────
-// Granted by a reward_triggers row: a streak of N days
+// ── Scratch cards: immediate, percentage-based allocation ───────
+// A reward_triggers row is a reward category: a streak of N days
 // (streakService.js#bumpDailyStreak), reaching level N
 // (xpService.js#checkLevelUp), the user's birthday (nightly cron,
 // ensureBirthdayCard), or completing a task with a special reward linked
-// (taskService.js → grantTaskSpecialCard). A trigger with at least one active reward_coupons
-// row grants a scratch card. The prize is picked right then, by weight, among the
-// active, in-window, in-stock coupons (pickCoupon) and snapshotted onto
-// the card; stock is claimed with a conditional UPDATE so it can never
-// be over-awarded. If nothing is in stock the hunter is owed a card: it's
-// recorded (no prize, "awaiting stock") but they're told nothing — no
-// push, no popup, nothing in the wallet — so nobody is promised a reward
-// that isn't there. When stock comes back (an admin adds or edits a
-// coupon, switches the reward back on, or a coupon's start date arrives),
-// fulfillAwaitingCards hands it out oldest-first and only then sends the
-// push; the app shows the card from that moment. The prize never leaves
-// the server until POST /rewards/:id/scratch (scratchReward) — pushes,
-// the completion response and the unseen list carry the card only.
+// (taskService.js → grantTaskSpecialCard). When one fires,
+// allocateTriggerCard decides right then, inside the completion's own
+// transaction, whether this hunter — and only this hunter — gets a coupon:
+//
+//   1. The reward must be switched on and activated (activated_at) at or
+//      before this completion. Completions before activation are never
+//      considered, and neither is a hunter who had already reached this
+//      streak before (no retroactive rewards).
+//   2. Each hunter is considered once per reward and period: the
+//      reward_allocations row written here, coupon or not, is unique on
+//      (user, trigger, period). A hunter left without a coupon is never
+//      revisited — there is no queue and no later fill.
+//   3. Under a row lock on the trigger (so concurrent completions of the
+//      same reward take turns), the eligible population P is the
+//      allocations since activation, this one included. The coupons'
+//      cumulative targets split P × (sum of chances), rounded to the
+//      nearest hunter, by largest remainder (allocationTargets) — so at
+//      100% every eligible hunter gets one, from the first on. A coupon's
+//      remaining quota is its target minus what it has already been
+//      assigned. One coupon with quota and stock left is picked at random,
+//      weighted by remaining quota, and a unit of stock is claimed with a
+//      conditional UPDATE. With none left the completion still succeeds,
+//      without one.
+//
+// The unallocated share (100 − the sum of chances) is never redistributed,
+// and neither is the target of a coupon that is out of stock. The
+// prize is snapshotted onto the card, and never leaves the server until
+// POST /rewards/:id/scratch (scratchReward) — pushes, the completion
+// response and the unseen list carry the card only. The REWARD_READY push
+// is a notifications row in the same transaction (the push outbox), so it
+// goes out only once the card is committed and its delivery can never
+// undo it.
 
 import crypto from 'crypto';
 import prisma from '../config/prisma.js';
 import { createNotification } from './notificationService.js';
-import { getUserToday } from '../utils/userClock.js';
+import { getLocalDateOnly, getUserTimezone, localDayEnd } from '../utils/userClock.js';
 import { logError } from '../utils/logger.js';
 
 export const STREAK_MILESTONE_BADGES = {
@@ -199,43 +218,142 @@ export function triggerRarity(kind, value) {
   return 'common';
 }
 
-function couponWindow(now) {
-  return {
-    is_active: true,
-    AND: [
-      { OR: [{ valid_from: null },  { valid_from:  { lte: now } }] },
-      { OR: [{ valid_until: null }, { valid_until: { gt: now } }] },
-    ],
-  };
+// ── The allocation arithmetic ───────────────────────────────────
+// chance_percent is a Decimal(5,2); in hundredths of a percent it's an
+// exact integer, so P × chance is an exact whole number of 1/10 000ths of
+// a hunter and nothing below suffers float rounding.
+const chanceHundredths = (chance) => Math.round(Number(chance ?? 0) * 100);
+const WHOLE = 10_000; // 100% in hundredths
+
+// A coupon takes part in the split while it's switched on with a chance
+// above 0 — the same coupons the admin's 100% cap counts
+// (adminRewardService.js#assertCouponFits). One that is out of stock, or
+// outside its valid_from–valid_until, still takes part: it keeps its share,
+// which is never handed to the other coupons.
+const takesPart = (coupon) => coupon.is_active && chanceHundredths(coupon.chance_percent) > 0;
+
+// Random tie-break among coupons whose shares are exactly level (e.g. five
+// at 20%), so which of them the next hunter gets isn't predictable.
+const randomTieKey = () => crypto.randomInt(0xffffffff);
+
+// The cumulative targets for `population` eligible hunters: how many of
+// them each coupon should have been assigned by now. Map coupon id → target.
+//
+//   1. The total owed a coupon is the exact total share P × S (S = the sum
+//      of the chances), rounded to the nearest hunter, half up. S ≤ 100%,
+//      so this never exceeds P, and at exactly 100% it is P: every eligible
+//      hunter gets a coupon, the first one included.
+//   2. That total is split by largest remainder: each coupon gets its exact
+//      share P × chance rounded down, and the hunters still left over go one
+//      each to the coupons with the largest fractional parts.
+//
+// So every target is its exact share rounded down or up, and the targets
+// add up to the total. Rounding each coupon down on its own instead left
+// e.g. five 20% coupons all at target 0 until the fifth hunter — the first
+// four got nothing at 100%. Rounding each one to nearest can overshoot the
+// population (three 33.33% coupons and two hunters → 3).
+//
+// Ties in the fractional part go first to the coupon already assigned more
+// (it already holds that extra hunter, so the targets agree with what has
+// happened), then by tieKey(coupon, index).
+export function allocationTargets(population, coupons, assignedByCoupon = new Map(), tieKey = randomTieKey) {
+  const targets = new Map(coupons.map((c) => [c.id, 0]));
+  const parts = coupons
+    .map((coupon, index) => {
+      const share = population * chanceHundredths(coupon.chance_percent); // in 1/10 000ths of a hunter
+      return {
+        coupon,
+        floor:     Math.floor(share / WHOLE),
+        remainder: share % WHOLE,
+        assigned:  assignedByCoupon.get(coupon.id) ?? 0,
+        key:       tieKey(coupon, index),
+      };
+    })
+    .filter((p) => takesPart(p.coupon));
+
+  const totalShare = parts.reduce((sum, p) => sum + population * chanceHundredths(p.coupon.chance_percent), 0);
+  const total = Math.min(population, Math.floor((totalShare + WHOLE / 2) / WHOLE));
+  let leftOver = total - parts.reduce((sum, p) => sum + p.floor, 0);
+
+  for (const p of parts) targets.set(p.coupon.id, p.floor);
+  parts
+    .filter((p) => p.remainder > 0)
+    .sort((a, b) => b.remainder - a.remainder || b.assigned - a.assigned || a.key - b.key)
+    .forEach((p) => {
+      if (leftOver > 0) {
+        targets.set(p.coupon.id, p.floor + 1);
+        leftOver -= 1;
+      }
+    });
+  return targets;
 }
 
-// Weighted pick among the trigger's eligible coupons (uniform when every
-// weight is the default 1). The conditional UPDATE is what actually claims
-// a unit of stock: if another request took the last one between the read
-// and the update, that coupon drops out and the pick is redrawn from the
-// rest. Returns the claimed coupon, or null when nothing is left.
-export async function pickCoupon(tx, triggerId, now = new Date()) {
-  const rows = await tx.reward_coupons.findMany({
-    where:  { trigger_id: triggerId, ...couponWindow(now) },
-    select: { id: true, weight: true, total_quantity: true, awarded_count: true },
+// Each coupon's allocation figures for `population` eligible hunters:
+// { target, assigned, remaining_quota, available_stock, status }, in the
+// order given. remaining_quota = target − assigned (never below 0): how many
+// the coupon is owed right now. status:
+//   AVAILABLE            owed now and assignable — the next allocation can pick it
+//   WAITING_FOR_HUNTERS  nobody eligible has completed the reward yet
+//   PENDING_ALLOCATION   below its share: it comes up as more hunters complete
+//   QUOTA_REACHED        at or above its share even counting the next hunter
+// or why it can't be assigned at all: INACTIVE, NO_CHANCE (0%),
+// NOT_STARTED / ENDED (outside valid_from–valid_until), OUT_OF_STOCK.
+// A target of 0 is never QUOTA_REACHED by itself: with 1 hunter a 20%
+// coupon is PENDING_ALLOCATION.
+export function couponAllocationStates(coupons, population, assignedByCoupon = new Map(), now = new Date(), tieKey = randomTieKey) {
+  const targets = allocationTargets(population, coupons, assignedByCoupon, tieKey);
+  return coupons.map((coupon) => {
+    const target = targets.get(coupon.id);
+    const assigned = assignedByCoupon.get(coupon.id) ?? 0;
+    const remainingQuota = Math.max(0, target - assigned);
+    const availableStock = coupon.total_quantity === null ? null : Math.max(0, coupon.total_quantity - coupon.awarded_count);
+    const chance = chanceHundredths(coupon.chance_percent);
+    let status;
+    if (!coupon.is_active) status = 'INACTIVE';
+    else if (chance === 0) status = 'NO_CHANCE';
+    else if (coupon.valid_from && coupon.valid_from > now) status = 'NOT_STARTED';
+    else if (coupon.valid_until && coupon.valid_until <= now) status = 'ENDED';
+    else if (availableStock === 0) status = 'OUT_OF_STOCK';
+    else if (remainingQuota > 0) status = 'AVAILABLE';
+    else if (population === 0) status = 'WAITING_FOR_HUNTERS';
+    else if (assigned * WHOLE < (population + 1) * chance) status = 'PENDING_ALLOCATION';
+    else status = 'QUOTA_REACHED';
+    return { target, assigned, remaining_quota: remainingQuota, available_stock: availableStock, status };
   });
-  let candidates = rows.filter((c) => c.total_quantity === null || c.awarded_count < c.total_quantity);
+}
 
-  while (candidates.length > 0) {
-    const total = candidates.reduce((sum, c) => sum + c.weight, 0);
-    let roll = crypto.randomInt(total);
-    const chosen = candidates.find((c) => (roll -= c.weight) < 0);
+// Picks among AVAILABLE states, weighted by remaining quota (so the
+// assignments track the targets). `randomInt(n)` → 0..n-1, injectable for tests.
+export function pickWeightedByQuota(states, randomInt = crypto.randomInt) {
+  const total = states.reduce((sum, s) => sum + s.remaining_quota, 0);
+  if (total <= 0) return null;
+  let roll = randomInt(total);
+  return states.find((s) => (roll -= s.remaining_quota) < 0) ?? null;
+}
 
-    const claimed = await tx.$executeRaw`
-      UPDATE reward_coupons SET awarded_count = awarded_count + 1, updated_at = ${now}
-      WHERE id = ${chosen.id} AND is_active = true
-        AND (total_quantity IS NULL OR awarded_count < total_quantity)
-        AND (valid_until IS NULL OR valid_until > ${now})`;
-    if (claimed === 1) return tx.reward_coupons.findUnique({ where: { id: chosen.id } });
+// The eligible population and per-coupon assignments of a trigger since
+// its activation (reward_allocations is the source of truth).
+export async function allocationCounts(client, trigger) {
+  const since = trigger.activated_at;
+  if (!since) return { population: 0, assignedByCoupon: new Map() };
+  const where = { trigger_id: trigger.id, completed_at: { gte: since } };
+  const [population, byCoupon] = await Promise.all([
+    client.reward_allocations.count({ where }),
+    client.reward_allocations.groupBy({ by: ['coupon_id'], where: { ...where, coupon_id: { not: null } }, _count: { _all: true } }),
+  ]);
+  return { population, assignedByCoupon: new Map(byCoupon.map((r) => [r.coupon_id, r._count._all])) };
+}
 
-    candidates = candidates.filter((c) => c.id !== chosen.id);
-  }
-  return null;
+const isLive = (trigger, now) => !!trigger && trigger.is_active && !!trigger.activated_at && trigger.activated_at <= now;
+
+// Has this hunter already been considered for this reward and period —
+// by the allocation ledger, or by a card from before it existed?
+async function alreadyConsidered(tx, userId, triggerId, period) {
+  const [allocation, card] = await Promise.all([
+    tx.reward_allocations.findUnique({ where: { user_id_trigger_id_period: { user_id: userId, trigger_id: triggerId, period } }, select: { id: true } }),
+    tx.user_rewards.findFirst({ where: { user_id: userId, trigger_id: triggerId, period }, select: { id: true } }),
+  ]);
+  return Boolean(allocation || card);
 }
 
 export function formatPrize(discountType, discountValue, currency) {
@@ -263,9 +381,10 @@ export function prizeSnapshot(coupon, now = new Date()) {
   };
 }
 
-// A card owed to a hunter who earned it while nothing was in stock. Hidden
-// from the hunter until fulfillAwaitingCards gives it a coupon. (Cards
-// from the old reward_pool have no trigger_id and are never "awaiting".)
+// A card from before immediate allocation, granted while nothing was in
+// stock and never filled. They're no longer filled (a hunter left without
+// a coupon isn't revisited) and stay hidden from the hunter. No new ones
+// are created. (Cards from the old reward_pool have no trigger_id.)
 export const AWAITING_STOCK = { trigger_id: { not: null }, coupon_code: null, status: 'ACTIVE' };
 const NOT_AWAITING_STOCK = { NOT: { trigger_id: { not: null }, coupon_code: null } };
 
@@ -276,20 +395,11 @@ const REWARD_PUSH_COPY = {
   TASK:     (t, { taskTitle } = {}) => ['🎁 Special reward unlocked', `Completing ${taskTitle ? `"${taskTitle}"` : 'that quest'} earned you a special scratch card. Scratch it to see what you won.`],
 };
 
-// Same, for a card that was owed and has just got its coupon (it can be
-// days later, so no "Happy Birthday" out of the blue).
-const LATE_REWARD_PUSH_COPY = {
-  STREAK:   (t) => ['🎁 Scratch card unlocked', `Your ${t.value}-day streak reward is here. Scratch it to see what you won.`],
-  LEVEL_UP: (t) => ['🎁 Scratch card unlocked', `Your Level ${t.value} reward is here. Scratch it to see what you won.`],
-  BIRTHDAY: ()  => ['🎂 Your birthday gift is here', 'Your birthday scratch card is ready. Tap to claim your reward.'],
-  TASK:     (t, { taskTitle } = {}) => ['🎁 Special reward unlocked', `Your reward for ${taskTitle ? `"${taskTitle}"` : 'that quest'} is here. Scratch it to see what you won.`],
-};
-
 // The REWARD_READY push (and in-app notification) for a card that has its
 // coupon. Inside the caller's transaction.
-async function notifyCardReady(tx, userId, reward, trigger, { taskTitle = null, late = false } = {}) {
+async function notifyCardReady(tx, userId, reward, trigger, { taskTitle = null } = {}) {
   const kind = trigger.kind;
-  const [title, body] = (late ? LATE_REWARD_PUSH_COPY : REWARD_PUSH_COPY)[kind](trigger, { taskTitle });
+  const [title, body] = REWARD_PUSH_COPY[kind](trigger, { taskTitle });
   await createNotification(
     tx, userId, 'REWARD_READY', title, body,
     {
@@ -313,27 +423,70 @@ function legacyTriggerType(kind, value) {
   return TRIGGER_BY_STREAK_DAYS[value] ?? 'STREAK_MILESTONE';
 }
 
-// Grants the scratch card for one trigger firing, inside the caller's
-// transaction. Only triggers an admin has put active coupons under grant
-// anything, and only while the trigger is active. Once per (user, trigger, period) — period is 0 for streak and
-// level triggers (once ever) and the year for the birthday trigger; the
-// partial unique index backs that up. Returns the card, or null.
-// opts.taskTitle: for push copy on special (TASK) rewards. Returns null too
-// when nothing was in stock (the card is then owed, not shown).
-export async function grantTriggerCard(tx, userId, kind, value, { period = 0, now = new Date(), taskTitle = null } = {}) {
-  const trigger = await tx.reward_triggers.findUnique({ where: { kind_value: { kind, value } } });
-  if (!trigger || !trigger.is_active) return null;
+// Allocation outcomes. Only ASSIGNED and NO_ALLOCATION_AVAILABLE are
+// attempts (recorded in reward_allocations and reported to the app); the
+// others mean this completion wasn't considered at all.
+export const ALLOCATION_OUTCOMES = {
+  ASSIGNED:                'ASSIGNED',
+  NO_ALLOCATION_AVAILABLE: 'NO_ALLOCATION_AVAILABLE',
+  NO_CAMPAIGN:             'NO_CAMPAIGN',      // no such reward, switched off, or not activated yet
+  NOT_ELIGIBLE:            'NOT_ELIGIBLE',     // reached it before (e.g. this streak, pre-activation)
+  ALREADY_CONSIDERED:      'ALREADY_CONSIDERED',
+};
 
-  const configured = await tx.reward_coupons.count({ where: { trigger_id: trigger.id, is_active: true } });
-  if (configured === 0) return null;
+// The immediate allocation for one trigger firing (see the top of this
+// file), inside the caller's transaction. Returns
+// { outcome, trigger, reward } — reward is the card when ASSIGNED.
+// opts.period: 0 for streak / level rewards (once ever), the year for the
+//   birthday, the task id for a special reward.
+// opts.reachedBefore: the hunter had already reached this before now
+//   (a streak this long) — never eligible, so no retroactive reward.
+// opts.taskTitle: push copy for special (TASK) rewards.
+export async function allocateTriggerCard(tx, userId, kind, value, { period = 0, now = new Date(), taskTitle = null, reachedBefore = false } = {}) {
+  const found = await tx.reward_triggers.findUnique({ where: { kind_value: { kind, value } } });
+  if (!isLive(found, now)) return { outcome: ALLOCATION_OUTCOMES.NO_CAMPAIGN, trigger: found ?? null, reward: null };
+  if (reachedBefore) return { outcome: ALLOCATION_OUTCOMES.NOT_ELIGIBLE, trigger: found, reward: null };
+  // Fast path, without the lock: most repeat firings stop here.
+  if (await alreadyConsidered(tx, userId, found.id, period)) return { outcome: ALLOCATION_OUTCOMES.ALREADY_CONSIDERED, trigger: found, reward: null };
 
-  const existing = await tx.user_rewards.findFirst({
-    where:  { user_id: userId, trigger_id: trigger.id, period },
-    select: { id: true },
-  });
-  if (existing) return null;
+  // One allocation per reward at a time, until this transaction commits:
+  // the counts read below must include every earlier allocation. NO KEY
+  // UPDATE so it doesn't block rows that merely reference the trigger.
+  await tx.$queryRaw`SELECT id FROM reward_triggers WHERE id = ${found.id} FOR NO KEY UPDATE`;
+  const trigger = await tx.reward_triggers.findUnique({ where: { id: found.id } });
+  if (!isLive(trigger, now)) return { outcome: ALLOCATION_OUTCOMES.NO_CAMPAIGN, trigger, reward: null };
+  // Again under the lock: a duplicate request for this hunter that got
+  // here first has committed by now.
+  if (await alreadyConsidered(tx, userId, trigger.id, period)) return { outcome: ALLOCATION_OUTCOMES.ALREADY_CONSIDERED, trigger, reward: null };
 
-  const coupon = await pickCoupon(tx, trigger.id, now);
+  const { population: before, assignedByCoupon } = await allocationCounts(tx, trigger);
+  const population = before + 1; // this hunter
+  const coupons = await tx.reward_coupons.findMany({ where: { trigger_id: trigger.id }, orderBy: { id: 'asc' } });
+  const states = couponAllocationStates(coupons, population, assignedByCoupon, now);
+  let candidates = coupons
+    .map((coupon, i) => ({ coupon, ...states[i] }))
+    .filter((s) => s.status === 'AVAILABLE');
+
+  let coupon = null;
+  while (!coupon && candidates.length > 0) {
+    const chosen = pickWeightedByQuota(candidates);
+    // Claims one unit of stock — never past total_quantity, whatever else
+    // is writing (the CHECK on reward_coupons backs this up).
+    const claimed = await tx.$executeRaw`
+      UPDATE reward_coupons SET awarded_count = awarded_count + 1, updated_at = ${now}
+      WHERE id = ${chosen.coupon.id} AND is_active = true
+        AND (total_quantity IS NULL OR awarded_count < total_quantity)
+        AND (valid_until IS NULL OR valid_until > ${now})`;
+    if (claimed === 1) coupon = await tx.reward_coupons.findUnique({ where: { id: chosen.coupon.id } });
+    else candidates = candidates.filter((c) => c !== chosen);
+  }
+
+  const attempt = { trigger_id: trigger.id, user_id: userId, period, completed_at: now };
+  if (!coupon) {
+    await tx.reward_allocations.create({ data: { ...attempt, outcome: ALLOCATION_OUTCOMES.NO_ALLOCATION_AVAILABLE } });
+    return { outcome: ALLOCATION_OUTCOMES.NO_ALLOCATION_AVAILABLE, trigger, reward: null };
+  }
+
   const reward = await tx.user_rewards.create({
     data: {
       user_id:      userId,
@@ -343,18 +496,51 @@ export async function grantTriggerCard(tx, userId, kind, value, { period = 0, no
       rarity:       triggerRarity(kind, value),
       status:       'ACTIVE',
       assigned_at:  now,
-      ...(coupon ? prizeSnapshot(coupon, now) : {}),
+      ...prizeSnapshot(coupon, now),
     },
     include: REWARD_INCLUDE,
   });
+  await tx.reward_allocations.create({
+    data: { ...attempt, outcome: ALLOCATION_OUTCOMES.ASSIGNED, coupon_id: coupon.id, user_reward_id: reward.id },
+  });
+  await notifyCardReadySafely(tx, userId, reward, trigger, { taskTitle });
+  return { outcome: ALLOCATION_OUTCOMES.ASSIGNED, trigger, reward };
+}
 
-  // Out of stock: the card is owed (see fulfillAwaitingCards) but the
-  // hunter hears nothing yet — no push, and null keeps it out of the
-  // completion response, so no popup either.
-  if (!coupon) return null;
+// The card's push, without ever putting the card at risk: a failure
+// queueing it rolls back to the savepoint (Postgres would otherwise abort
+// the whole completion) and is only logged — the app still finds the card
+// in its unseen list (listUnseenRewards). Delivery itself happens after
+// commit, from the push outbox, so it can't undo anything either.
+async function notifyCardReadySafely(tx, userId, reward, trigger, opts) {
+  await tx.$executeRawUnsafe('SAVEPOINT reward_ready_push');
+  try {
+    await notifyCardReady(tx, userId, reward, trigger, opts);
+    await tx.$executeRawUnsafe('RELEASE SAVEPOINT reward_ready_push');
+  } catch (err) {
+    await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT reward_ready_push');
+    logError(`Reward push for card ${reward.id} (user ${userId}) not queued: ${err.message}`);
+  }
+}
 
-  await notifyCardReady(tx, userId, reward, trigger, { taskTitle });
-  return reward;
+// allocateTriggerCard for callers that only need the card (or null).
+export async function grantTriggerCard(tx, userId, kind, value, opts = {}) {
+  return (await allocateTriggerCard(tx, userId, kind, value, opts)).reward;
+}
+
+// The completion response's view of an allocation attempt, or null when
+// this completion wasn't an attempt (see ALLOCATION_OUTCOMES). The prize
+// itself stays hidden until the card is scratched.
+export function toApiAllocation({ outcome, trigger, reward }) {
+  if (outcome !== ALLOCATION_OUTCOMES.ASSIGNED && outcome !== ALLOCATION_OUTCOMES.NO_ALLOCATION_AVAILABLE) return null;
+  return {
+    category:   `${trigger.kind}_${trigger.value}`,
+    trigger_id: String(trigger.id),
+    kind:       trigger.kind,
+    value:      trigger.value,
+    assigned:   outcome === ALLOCATION_OUTCOMES.ASSIGNED,
+    ...(reward ? { reward_id: String(reward.id) } : { reason: outcome }),
+  };
 }
 
 // The special-reward card for completing `task`, if the task has a special
@@ -385,11 +571,36 @@ export function isBirthdayOn(dob, today) {
   return !isLeap && month === 2 && day === 28 && dobMonth === 2 && dobDay === 29;
 }
 
+// Was `trigger` live (switched on, activated) at the past moment `instant`?
+// Its state then is the `before` of the first change to it after `instant`
+// (reward_config_audit: every switch / activation change is recorded there
+// with its before and after, in the same transaction as the change), or
+// its current state if nothing has changed since. Created after `instant`
+// = it didn't exist yet. Later edits can't alter what it was at `instant`.
+export async function triggerLiveAt(client, trigger, instant) {
+  const firstChange = await client.reward_config_audit.findFirst({
+    where:   { trigger_id: trigger.id, action: { in: ['TRIGGER_CREATED', 'TRIGGER_UPDATED'] }, created_at: { gt: instant } },
+    orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+  });
+  if (firstChange?.action === 'TRIGGER_CREATED') return false;
+  const state = firstChange
+    ? { is_active: firstChange.before?.is_active === true, activated_at: firstChange.before?.activated_at ? new Date(firstChange.before.activated_at) : null }
+    : { is_active: trigger.is_active, activated_at: trigger.activated_at };
+  return state.is_active && !!state.activated_at && state.activated_at <= instant;
+}
+
+// The instant the local calendar day `dateOnly` (UTC-midnight Date) began in `tz`.
+export const localDayStart = (dateOnly, tz) => localDayEnd(new Date(dateOnly.getTime() - 24 * 60 * 60 * 1000), tz);
+
 // Birthday card for one user: at their local midnight (src/cron/midnight.js)
-// and on login / app open (listUnseenRewards), which catches a coupon an
-// admin added later that day. Rules: today (their own calendar day) is
-// their birthday, the DOB hold has passed, once a year. Needs an active
-// BIRTHDAY trigger with coupons (grantTriggerCard returns null otherwise).
+// and on login / app open (listUnseenRewards), which catches a midnight run
+// that never happened (e.g. the server was down). Rules: today (their own
+// calendar day) is their birthday, the DOB hold has passed, once a year,
+// and the BIRTHDAY reward was live at the moment their birthday began —
+// their local midnight. A reward switched on or activated later that day
+// gives nothing for this birthday, however often the app is opened; the
+// hunter can get it on their next birthday. Needs coupons too
+// (grantTriggerCard returns null otherwise).
 export async function ensureBirthdayCard(userId) {
   const bUserId = BigInt(userId);
   const user = await prisma.users.findUnique({
@@ -399,10 +610,15 @@ export async function ensureBirthdayCard(userId) {
   // No birthday card while the account waits to be deleted.
   if (!user?.date_of_birth || user.is_banned || user.delete_at) return null;
 
-  const today = await getUserToday(bUserId);
+  const tz = await getUserTimezone(bUserId);
+  const today = getLocalDateOnly(tz);
   if (!isBirthdayOn(user.date_of_birth, today)) return null;
   const holdCutoff = Date.now() - BIRTHDAY_DOB_HOLD_DAYS * 24 * 60 * 60 * 1000;
   if (user.dob_updated_at && user.dob_updated_at.getTime() > holdCutoff) return null;
+
+  // Not live at this birthday's local midnight → missed for this year.
+  const trigger = await prisma.reward_triggers.findUnique({ where: { kind_value: { kind: 'BIRTHDAY', value: 0 } } });
+  if (!trigger || !(await triggerLiveAt(prisma, trigger, localDayStart(today, tz)))) return null;
 
   try {
     return await prisma.$transaction((tx) => grantTriggerCard(tx, bUserId, 'BIRTHDAY', 0, { period: today.getUTCFullYear() }));
@@ -565,65 +781,8 @@ export async function markRewardSeen(userId, id) {
 
 // Reveals the card's prize. Idempotent: the row lock serializes repeated
 // or concurrent calls, and a card already scratched just returns what it
-// holds. Only a card granted while every coupon was out of stock picks
-// here; if still nothing is left it stays unscratched (the throw rolls
-// back) so the user can try again after a restock.
-// Gives coupons to cards owed while a reward was out of stock, first come
-// first served (the order the hunters earned them), and only then tells
-// each hunter (push + the app's popup, since the card is now unseen). Stops
-// for a reward as soon as its stock runs out again. Rewards switched off
-// hand out nothing. Called after an admin adds or edits a coupon or
-// switches a reward on, and every 15 minutes (a coupon's start date
-// arriving, or a run that failed). Returns how many cards were filled.
-export async function fulfillAwaitingCards({ triggerId = null } = {}) {
-  const triggers = await prisma.reward_triggers.findMany({
-    where:  {
-      is_active: true,
-      ...(triggerId != null ? { id: BigInt(triggerId) } : {}),
-      user_rewards: { some: AWAITING_STOCK },
-    },
-    select: { id: true, kind: true, value: true },
-  });
-
-  let filled = 0;
-  for (const trigger of triggers) {
-    const owed = await prisma.user_rewards.findMany({
-      where:   { trigger_id: trigger.id, ...AWAITING_STOCK },
-      orderBy: [{ assigned_at: 'asc' }, { id: 'asc' }],
-      select:  { id: true },
-    });
-    for (const { id } of owed) {
-      const outcome = await prisma.$transaction(async (tx) => {
-        // A scratch or another run may be filling this card right now.
-        const locked = await tx.$queryRaw`
-          SELECT id FROM user_rewards
-          WHERE id = ${id} AND coupon_code IS NULL AND status = 'ACTIVE'
-          FOR UPDATE SKIP LOCKED`;
-        if (locked.length === 0) return 'skipped';
-
-        const now    = new Date();
-        const coupon = await pickCoupon(tx, trigger.id, now);
-        if (!coupon) return 'out_of_stock';
-
-        // From the hunter's side the card arrives now: unseen, so the app
-        // pops it up, and its validity counts from today.
-        const reward = await tx.user_rewards.update({
-          where: { id },
-          data:  { ...prizeSnapshot(coupon, now), assigned_at: now, seen_at: null },
-        });
-        const taskTitle = trigger.kind === 'TASK'
-          ? (await tx.tasks.findUnique({ where: { id: BigInt(reward.period) }, select: { title: true } }))?.title ?? null
-          : null;
-        await notifyCardReady(tx, reward.user_id, reward, trigger, { taskTitle, late: true });
-        return 'filled';
-      });
-      if (outcome === 'out_of_stock') break;
-      if (outcome === 'filled') filled += 1;
-    }
-  }
-  return filled;
-}
-
+// holds. A legacy card left without a coupon (see AWAITING_STOCK) is hidden
+// from the hunter and is never filled, so it can't be scratched.
 export async function scratchReward(userId, id) {
   const rewardId = parseId(id);
   return prisma.$transaction(async (tx) => {
@@ -638,12 +797,8 @@ export async function scratchReward(userId, id) {
     if (status === 'EXPIRED') throw new Error('REWARD_EXPIRED');
     if (status === 'SCRATCHED') return toApiReward(reward, now);
 
+    if (!reward.coupon_code) throw new Error('NO_COUPON_AVAILABLE');
     const data = { scratched_at: now, seen_at: reward.seen_at ?? now };
-    if (!reward.coupon_code) {
-      const coupon = reward.trigger_id ? await pickCoupon(tx, reward.trigger_id, now) : null;
-      if (!coupon) throw new Error('NO_COUPON_AVAILABLE');
-      Object.assign(data, prizeSnapshot(coupon, now));
-    }
 
     const updated = await tx.user_rewards.update({ where: { id: rewardId }, data, include: REWARD_INCLUDE });
     return toApiReward(updated, now);

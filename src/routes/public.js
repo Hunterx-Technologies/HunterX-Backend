@@ -8,6 +8,7 @@ import { isValidEmail }          from '../utils/helpers.js';
 import * as accountDeletion      from '../services/accountDeletionService.js';
 import { lookupReferralCode }    from '../services/referralService.js';
 import { isValidTimeZone } from '../utils/timezone.js';
+import { countryForTimeZone } from '../utils/region.js';
 import { getLocalDateOnly } from '../utils/userClock.js';
 import { listRoutineTasks }      from '../services/routineTaskService.js';
 
@@ -34,7 +35,8 @@ router.get('/referral/:code', referralLookupLimiter, async (req, res, next) => {
 router.get('/routine-tasks', async (req, res, next) => {
   try {
     const tz = req.headers['x-timezone'];
-    const tasks = await listRoutineTasks(null, isValidTimeZone(tz) ? getLocalDateOnly(tz) : undefined);
+    const known = isValidTimeZone(tz);
+    const tasks = await listRoutineTasks(null, known ? getLocalDateOnly(tz) : undefined, known ? countryForTimeZone(tz) : null);
     return success(res, { tasks }, 'Routine tasks fetched');
   } catch (err) {
     next(err);

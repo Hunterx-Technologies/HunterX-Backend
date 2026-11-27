@@ -50,6 +50,7 @@ import { getAdminToday } from '../utils/adminClock.js';
 import { uploadCompressedImage, deleteImages, ownPublicIdFromUrl } from './imageUploadService.js';
 import { announceTaskChange } from './questNotificationService.js';
 import { syncTaskForToday } from './taskAssignmentService.js';
+import { parseRegions } from '../utils/region.js';
 import { info, logError } from '../utils/logger.js';
 
 const TASK_IMAGE_FOLDER = 'hunterx/tasks';
@@ -128,6 +129,7 @@ function buildTaskData(input, existing = null) {
     is_paid,
     price,
     proof_count,
+    regions,
   } = input;
 
   if (!title?.trim()) throw new Error('TITLE_REQUIRED');
@@ -207,6 +209,8 @@ function buildTaskData(input, existing = null) {
     recurrence_days:  [], // no longer used — weekly tasks run every day of their window
     is_paid,
     price:            resolvedPrice,
+    // ISO country codes the task is for; [] = worldwide (utils/region.js).
+    regions:          parseRegions(regions),
     proof_count:      proofCount,
     // Free recurring daily = routine (see the file comment).
     is_routine:       task_type === 'DAILY_ADMIN' && is_recurring && !is_paid,
@@ -485,6 +489,7 @@ export async function updateTask(taskId, body, files = {}) {
     is_paid:          existing.is_paid,
     price:            existing.price === null ? undefined : Number(existing.price),
     proof_count:      existing.proof_count,
+    regions:          existing.regions,
   };
   const input = { ...current, ...changes };
 

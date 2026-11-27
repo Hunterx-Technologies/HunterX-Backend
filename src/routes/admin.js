@@ -180,6 +180,7 @@ const TASK_ERRORS = {
   INVALID_IMAGE:                 'An uploaded image could not be read',
   INVALID_IS_ACTIVE:             'is_active must be true or false',
   INVALID_PROOF_COUNT:           'proof_count must be a whole number from 0 (no proof) to 5',
+  INVALID_REGIONS:               'regions must be ISO 3166-1 alpha-2 country codes (e.g. IN, AE), or empty for worldwide',
   INVALID_SPECIAL_REWARD:        'special_reward_id must be one of the special rewards (Rewards → Special rewards)',
   SPECIAL_REWARD_LOCKED:         "Hunters have already received this task's special reward, so it can't be changed or removed — switch the reward off instead",
   END_DATE_IN_PAST:              'end_date cannot be in the past',
@@ -227,6 +228,9 @@ router.get('/tasks', verifyToken, verifyAdmin, async (req, res, next) => {
 //                                       // completes the task gets one card from it. 'none' clears it (multipart).
 //   proof_count?: 0–5,                 // photos the hunter must upload; 0 = none. Proof tasks are
 //                                       // reviewed (GET/POST /tasks/review-queue) before XP is paid
+//   regions?: ['IN', 'AE', …],          // countries the task is for (ISO 3166-1 alpha-2); [] / omitted =
+//                                       // worldwide. Multipart: comma-separated, or 'worldwide' to clear.
+//                                       // A hunter's country is their phone's time zone's (utils/region.js)
 //   is_paid?: boolean,                 // default false
 //   price?: number,                    // INR, required when is_paid (e.g. 199 or 199.50)
 //                                       // Paid: on sale (shown locked) start_date..end_date; a buyer gets
@@ -556,7 +560,8 @@ router.post('/admins', verifyToken, verifyAdmin, async (req, res, next) => {
 //   PATCH  /api/admin/rewards/coupons/:id              any subset of the coupon body
 //   DELETE /api/admin/rewards/coupons/:id              hard delete, or deactivate if already awarded
 // Coupon body: { title, coupon_code, discount_type: PERCENT|FLAT, discount_value,
-//   currency? (FLAT), weight? (1–100, default 1), total_quantity? (null = unlimited),
+//   currency? (FLAT), chance_percent (required on create: 0–100, ≤2 decimals; a
+//   reward's active coupons add up to at most 100), total_quantity? (null = unlimited, ≥0),
 //   valid_from?, valid_until?, valid_days_after_award?, description?,
 //   product_name?, product_category?, redeem_url? (partner website; "gymgasm.com"
 //   is saved as https://gymgasm.com), is_active? }
@@ -613,14 +618,21 @@ function handleRewardAdminError(res, next, err) {
 //   /api/admin/rewards/special   special rewards, linked to tasks (POST { description: name });
 //                                each lists the tasks it's linked to
 // Each supports:
-//   GET    /                → { rewards }  (newest-numbered last; birthday: 0 or 1 item)
-//   POST   /                { value, description? } (birthday: no body)
-//   PATCH  /:id             { is_active?, description?, value? } — switch it off (no new
-//                           cards) or on; description renames a special reward;
-//                           value changes a streak's days / a level-up's level
+//   GET    /                → { rewards }  (newest-numbered last; birthday: 0 or 1 item),
+//                           each with its allocation figures since activated_at
+//   POST   /                { value, description?, activated_at? } (birthday: no body;
+//                           activated_at defaults to now)
+//   PATCH  /:id             { is_active?, activated_at?, description?, value? } — switch it
+//                           off (no new cards) or on; activated_at: only completions
+//                           from then on are considered; description renames a
+//                           special reward; value changes a streak's days / a level's level
 //   DELETE /:id             only while it has never given anyone a card;
 //                           deletes its coupons and their images too
 //   POST   /:id/coupons     coupon body (below), multipart with an optional image
+//   PUT    /:id/chances     { chances: [{ id, chance_percent }] } — "Set chances": every
+//                           active coupon's chance at once, adding up to at most 100
+//   GET    /:id/history     { history } — its configuration changes, oldest first (read-only)
+// Every change is recorded in reward_config_audit with the admin's id.
 // An :id of another kind is 404. Coupons are edited/deleted by their own
 // id under /api/admin/rewards/coupons/:id (below).
 const REWARD_KIND_PATHS = { streaks: 'STREAK', levels: 'LEVEL_UP', birthday: 'BIRTHDAY', special: 'TASK' };
@@ -639,8 +651,8 @@ for (const [path, kind] of Object.entries(REWARD_KIND_PATHS)) {
 
   router.post(base, verifyToken, verifyAdmin, async (req, res, next) => {
     try {
-      const { value, description } = req.body || {};
-      const reward = await adminRewardService.createTrigger({ kind, value, description });
+      const { value, description, activated_at } = req.body || {};
+      const reward = await adminRewardService.createTrigger({ kind, value, description, activated_at }, req.user.id);
       return success(res, { reward }, 'Reward created', 201);
     } catch (err) {
       handleRewardAdminError(res, next, err);
@@ -650,8 +662,11 @@ for (const [path, kind] of Object.entries(REWARD_KIND_PATHS)) {
   router.patch(`${base}/:id`, verifyToken, verifyAdmin, async (req, res, next) => {
     try {
       const body = req.body || {};
-      const reward = await adminRewardService.updateTrigger(req.params.id, body, kind);
-      const message = body.value !== undefined ? 'Reward updated' : body.description !== undefined ? 'Reward renamed' : reward.is_active ? 'Reward switched on' : 'Reward switched off';
+      const reward = await adminRewardService.updateTrigger(req.params.id, body, kind, req.user.id);
+      const message = body.value !== undefined ? 'Reward updated'
+        : body.description !== undefined ? 'Reward renamed'
+        : body.is_active === undefined && body.activated_at !== undefined ? 'Activation updated'
+        : reward.is_active ? 'Reward switched on' : 'Reward switched off';
       return success(res, { reward }, message);
     } catch (err) {
       handleRewardAdminError(res, next, err);
@@ -660,19 +675,39 @@ for (const [path, kind] of Object.entries(REWARD_KIND_PATHS)) {
 
   router.delete(`${base}/:id`, verifyToken, verifyAdmin, async (req, res, next) => {
     try {
-      await adminRewardService.deleteTrigger(req.params.id, kind);
+      await adminRewardService.deleteTrigger(req.params.id, kind, req.user.id);
       return success(res, { deleted: true }, 'Reward deleted');
     } catch (err) {
       if (err.message === 'TRIGGER_IN_USE')
-        return error(res, 'Hunters have already received cards from this reward, so it can only be switched off', 409, 'TRIGGER_IN_USE');
+        return error(res, 'Hunters have already earned this reward (with or without a coupon), so it can only be switched off', 409, 'TRIGGER_IN_USE');
       handleRewardAdminError(res, next, err);
     }
   });
 
   router.post(`${base}/:id/coupons`, verifyToken, verifyAdmin, handleCouponImage, async (req, res, next) => {
     try {
-      const coupon = await adminRewardService.createCoupon(req.params.id, couponBody(req), req.file?.buffer ?? null, kind);
+      const coupon = await adminRewardService.createCoupon(req.params.id, couponBody(req), req.file?.buffer ?? null, kind, req.user.id);
       return success(res, { coupon }, 'Coupon created', 201);
+    } catch (err) {
+      handleRewardAdminError(res, next, err);
+    }
+  });
+
+  // Read-only: the reward's configuration changes (reward_config_audit),
+  // oldest first — who changed what, before → after.
+  router.get(`${base}/:id/history`, verifyToken, verifyAdmin, async (req, res, next) => {
+    try {
+      const history = await adminRewardService.listTriggerHistory(req.params.id, kind);
+      return success(res, { history }, 'Reward history fetched');
+    } catch (err) {
+      handleRewardAdminError(res, next, err);
+    }
+  });
+
+  router.put(`${base}/:id/chances`, verifyToken, verifyAdmin, async (req, res, next) => {
+    try {
+      const result = await adminRewardService.setCouponChances(req.params.id, req.body?.chances, kind, req.user.id);
+      return success(res, result, 'Chances updated');
     } catch (err) {
       handleRewardAdminError(res, next, err);
     }
@@ -681,7 +716,7 @@ for (const [path, kind] of Object.entries(REWARD_KIND_PATHS)) {
 
 router.patch('/rewards/coupons/:id', verifyToken, verifyAdmin, handleCouponImage, async (req, res, next) => {
   try {
-    const coupon = await adminRewardService.updateCoupon(req.params.id, couponBody(req), req.file?.buffer ?? null);
+    const coupon = await adminRewardService.updateCoupon(req.params.id, couponBody(req), req.file?.buffer ?? null, req.user.id);
     return success(res, { coupon }, 'Coupon updated');
   } catch (err) {
     handleRewardAdminError(res, next, err);
@@ -690,7 +725,7 @@ router.patch('/rewards/coupons/:id', verifyToken, verifyAdmin, handleCouponImage
 
 router.delete('/rewards/coupons/:id', verifyToken, verifyAdmin, async (req, res, next) => {
   try {
-    const result = await adminRewardService.deleteCoupon(req.params.id);
+    const result = await adminRewardService.deleteCoupon(req.params.id, req.user.id);
     return success(res, result, result.deleted ? 'Coupon deleted' : 'Coupon already awarded — deactivated instead');
   } catch (err) {
     handleRewardAdminError(res, next, err);

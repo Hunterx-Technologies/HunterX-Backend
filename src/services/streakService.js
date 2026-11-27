@@ -54,7 +54,7 @@
 
 import prisma from '../config/prisma.js';
 import { getUserTimezone, getLocalDateOnly, localDayOf } from '../utils/userClock.js';
-import { grantStreakMilestoneReward, checkAndAwardStreakMilestoneBadge, grantTriggerCard } from './rewardService.js';
+import { grantStreakMilestoneReward, checkAndAwardStreakMilestoneBadge, allocateTriggerCard, toApiAllocation } from './rewardService.js';
 import { createNotification } from './notificationService.js';
 
 const MS_PER_DAY   = 24 * 60 * 60 * 1000;
@@ -85,11 +85,12 @@ export function computeGap(progression, today) {
 // recorded without the streak (or vice versa). `tx` is a Prisma
 // transaction client; `userId` is already a BigInt. Returns what the
 // bump unlocked, for the completion response: streak_milestone when a
-// streak badge was just earned, and the user_rewards rows (scratch cards)
-// it granted.
+// streak badge was just earned, the user_rewards rows (scratch cards) it
+// granted, and reward_allocations — the outcome of the streak reward's
+// immediate coupon allocation, when this day was one (toApiAllocation).
 export async function bumpDailyStreak(tx, userId) {
   const today = getLocalDateOnly(await getUserTimezone(userId));
-  const unlocked = { streak_milestone: null, rewards: [] };
+  const unlocked = { streak_milestone: null, rewards: [], reward_allocations: [] };
 
   const progression = await tx.user_progression.findUnique({ where: { user_id: userId } });
   const { daysSince, missedDays, lives, coveredByLives } = computeGap(progression, today);
@@ -163,9 +164,16 @@ export async function bumpDailyStreak(tx, userId) {
     unlocked.streak_milestone = { days: newStreak, badge_id: Number(milestone.badge.id) };
   }
 
-  // A scratch card, if an admin set one up for a streak this long.
-  const card = await grantTriggerCard(tx, userId, 'STREAK', newStreak);
-  if (card) unlocked.rewards.push(card);
+  // The streak reward for this many days, if an admin set one up:
+  // allocated now, for this hunter only. Someone whose streak already
+  // reached this length before (longest_streak, read before this bump)
+  // completed the milestone earlier, so it's no reward this time either.
+  const allocation = await allocateTriggerCard(tx, userId, 'STREAK', newStreak, {
+    reachedBefore: (progression?.longest_streak ?? 0) >= newStreak,
+  });
+  if (allocation.reward) unlocked.rewards.push(allocation.reward);
+  const reported = toApiAllocation(allocation);
+  if (reported) unlocked.reward_allocations.push(reported);
   return unlocked;
 }
 

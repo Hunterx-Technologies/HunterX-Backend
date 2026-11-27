@@ -20,6 +20,7 @@ import { getTaskPeriod } from './taskService.js';
 import { getLocalTime } from '../utils/timezone.js';
 import { getActivePurchase } from './taskPurchaseService.js';
 import { rewardLabel } from './rewardService.js';
+import { countryForTimeZone, isTaskAvailableIn } from '../utils/region.js';
 import {
   QUEST_LABELS, newQuestKey, paidLaunchKey, paidLaunchMessage, formatDay, isOnSale,
 } from './questNotificationService.js';
@@ -460,8 +461,10 @@ const paidQuestLaunch = {
     });
 
     let created = null;
+    const country = countryForTimeZone(local.timezone);
     for (const task of tasks) {
       if (!isOnSale(task, today)) continue;
+      if (!isTaskAvailableIn(task, country)) continue; // region-limited offer
       const { title, body } = paidLaunchMessage(task);
       const n = await createNotification(
         prisma, userId, 'NEW_QUEST', title, body,
@@ -542,7 +545,9 @@ const paidOfferEnding = {
     });
 
     let created = null;
+    const country = countryForTimeZone(local.timezone);
     for (const task of tasks) {
+      if (!isTaskAvailableIn(task, country)) continue; // region-limited offer
       const n = await createNotification(
         prisma, userId, 'NEW_QUEST',
         `Last chance: ${task.title}`,
