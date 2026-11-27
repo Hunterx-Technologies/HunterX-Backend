@@ -70,6 +70,9 @@ describe('birthday reward: live at the hunter\'s local midnight (Postgres)', { s
   });
   beforeEach(async () => {
     await prisma.$executeRawUnsafe('TRUNCATE users, reward_triggers, reward_config_audit RESTART IDENTITY CASCADE');
+    // users.dragon_stage references dragon_stages; a fresh database (CI) has none.
+    await prisma.$executeRawUnsafe(`INSERT INTO dragon_stages (id, stage_number, name, rank_name, lore, unlock_message, level_range_start, level_range_end, primary_color, glow_color)
+      VALUES (1,1,'Egg','DORMANT','x','x',1,10,'#000000','#000000') ON CONFLICT DO NOTHING`);
   });
   after(async () => {
     redis?.disconnect();
