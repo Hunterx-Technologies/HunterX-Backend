@@ -27,8 +27,9 @@
 import prisma from '../config/prisma.js';
 import { uploadCompressedImage, deleteImages, ownPublicIdFromUrl } from './imageUploadService.js';
 import { allocationCounts, couponAllocationStates } from './rewardService.js';
+import { MEDIA_ROOT } from '../config/mediaRoot.js';
 
-const COUPON_IMAGE_FOLDER = 'hunterx/rewards';
+const COUPON_IMAGE_FOLDER = `${MEDIA_ROOT}/rewards`;
 // The app's largest use is the reward details hero, ~400pt wide on 3x screens.
 const COUPON_IMAGE_MAX_PX = 1200;
 

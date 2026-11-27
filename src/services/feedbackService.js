@@ -9,6 +9,7 @@ import { ownPublicIdFromUrl } from './imageUploadService.js';
 import { notifyFeedback } from './discordService.js';
 import { createNotification } from './notificationService.js';
 import { logError }       from '../utils/logger.js';
+import { MEDIA_ROOT } from '../config/mediaRoot.js';
 
 export const FEEDBACK_CATEGORIES = ['bug_report', 'suggestion', 'other'];
 export const FEEDBACK_STATUSES   = ['received', 'in_review', 'resolved'];
@@ -55,7 +56,7 @@ export async function submitFeedback(user, { category, message, attachmentUrl, a
   // that would load in Discord and the admin panel.
   if (attachmentUrl &&
       (typeof attachmentUrl !== 'string' || attachmentUrl.length > 500 ||
-       !ownPublicIdFromUrl(attachmentUrl, `hunterx/misc/${bUserId}`))) {
+       !ownPublicIdFromUrl(attachmentUrl, `${MEDIA_ROOT}/misc/${bUserId}`))) {
     throw new Error('INVALID_ATTACHMENT_URL');
   }
 

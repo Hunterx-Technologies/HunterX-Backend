@@ -10,6 +10,7 @@ import { syncLeaderboardMember } from './leaderboardService.js';
 import { createNotification } from './notificationService.js';
 import { deleteImages, ownPublicIdFromUrl } from './imageUploadService.js';
 import { logError } from '../utils/logger.js';
+import { MEDIA_ROOT } from '../config/mediaRoot.js';
 
 const DAILY_TYPES     = ['DAILY_FIXED', 'DAILY_ADMIN'];
 const VALID_STATUSES  = ['COMPLETED', 'PARTIAL', 'SKIPPED'];
@@ -546,7 +547,7 @@ export async function submitTaskProof(userId, taskId, proofUrls) {
   if (!task || !task.is_active) throw new Error('TASK_NOT_FOUND');
   if (task.proof_count === 0) throw new Error('PROOF_NOT_REQUIRED');
 
-  const ownFolder = `hunterx/task-proof/${bUserId}`;
+  const ownFolder = `${MEDIA_ROOT}/task-proof/${bUserId}`;
   const urls = Array.isArray(proofUrls) ? [...new Set(proofUrls)] : [];
   if (
     urls.length !== task.proof_count || urls.length > MAX_PROOF_PHOTOS ||

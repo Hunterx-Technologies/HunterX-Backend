@@ -14,6 +14,7 @@
 
 import prisma from '../config/prisma.js';
 import cloudinary from '../config/cloudinary.js';
+import { MEDIA_ROOT } from '../config/mediaRoot.js';
 import { info, logError } from '../utils/logger.js';
 
 // Same list as routes/media.js#ALLOWED_FOLDERS.
@@ -21,7 +22,7 @@ export const USER_MEDIA_FOLDERS = ['task-proof', 'avatars', 'guest-pass', 'misc'
 
 // Each user's folder paths.
 export function userMediaFolders(userId) {
-  return USER_MEDIA_FOLDERS.map((f) => `hunterx/${f}/${userId}`);
+  return USER_MEDIA_FOLDERS.map((f) => `${MEDIA_ROOT}/${f}/${userId}`);
 }
 
 // Delete calls per folder before giving up for this run (1,000 assets each).

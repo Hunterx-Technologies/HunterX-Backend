@@ -18,7 +18,8 @@ import { Router }         from 'express';
 import { verifyToken }    from '../middleware/auth.js';
 import { uploadLimiter }  from '../middleware/rateLimiter.js';
 import { success, error } from '../utils/response.js';
-import cloudinary          from '../config/cloudinary.js';
+import cloudinary from '../config/cloudinary.js';
+import { MEDIA_ROOT } from '../config/mediaRoot.js';
 
 const router = Router();
 
@@ -44,7 +45,7 @@ router.post('/signature', verifyToken, uploadLimiter, async (req, res, next) => 
       return error(res, `folder must be one of: ${ALLOWED_FOLDERS.join(', ')}`, 400);
 
     // Namespace by user so uploads land at e.g. hunterx/avatars/<userId>/...
-    const folder = `hunterx/${folderInput}/${req.user.id}`;
+    const folder = `${MEDIA_ROOT}/${folderInput}/${req.user.id}`;
     const timestamp = Math.round(Date.now() / 1000);
 
     const signature = cloudinary.utils.api_sign_request(

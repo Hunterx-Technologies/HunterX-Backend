@@ -43,8 +43,9 @@ import { announceTaskChange } from './questNotificationService.js';
 import { syncTaskForToday } from './taskAssignmentService.js';
 import { parseRegions } from '../utils/region.js';
 import { info, logError } from '../utils/logger.js';
+import { MEDIA_ROOT } from '../config/mediaRoot.js';
 
-const TASK_IMAGE_FOLDER = 'hunterx/tasks';
+const TASK_IMAGE_FOLDER = `${MEDIA_ROOT}/tasks`;
 
 // Pushes for a task that starts today after the 08:00 (each hunter's time) announcement
 // jobs already ran. Fans out to every
