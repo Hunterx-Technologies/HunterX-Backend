@@ -195,8 +195,20 @@ const BADGES = [
     badge_type:  'STREAK',
   },
   {
+    name:        'Habit Forged',
+    description: 'Reached a 21-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
     name:        'Shadow Oath',
     description: 'Reached a 30-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
+    name:        'Night Vigil',
+    description: 'Reached a 45-day daily streak',
     image_url:   null,
     badge_type:  'STREAK',
   },
@@ -207,8 +219,26 @@ const BADGES = [
     badge_type:  'STREAK',
   },
   {
+    name:        'Blade Unbroken',
+    description: 'Reached a 75-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
     name:        'Sovereign Will',
     description: 'Reached a 90-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
+    name:        'Crimson Resolve',
+    description: 'Reached a 120-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
+    name:        'Steel Ascent',
+    description: 'Reached a 150-day daily streak',
     image_url:   null,
     badge_type:  'STREAK',
   },
@@ -219,8 +249,38 @@ const BADGES = [
     badge_type:  'STREAK',
   },
   {
+    name:        'Abyss Walker',
+    description: 'Reached a 250-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
+    name:        'Dragonbound Will',
+    description: 'Reached a 300-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
     name:        'Eternal Hunter',
     description: 'Reached a 365-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
+    name:        'Immortal Flame',
+    description: 'Reached a 500-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
+    name:        'Undying Legend',
+    description: 'Reached a 730-day daily streak',
+    image_url:   null,
+    badge_type:  'STREAK',
+  },
+  {
+    name:        'Mythic Hunter',
+    description: 'Reached a 1000-day daily streak',
     image_url:   null,
     badge_type:  'STREAK',
   },
@@ -483,13 +543,23 @@ async function seedLevels() {
 // ─────────────────────────────────────────────────────────────
 
 const STREAK_MILESTONES = [
-  { streak_days: 7,   reward_type: 'BADGE', xp_bonus: 0, description: 'Ember Vow' },
-  { streak_days: 14,  reward_type: 'BADGE', xp_bonus: 0, description: 'Iron Resolve' },
-  { streak_days: 30,  reward_type: 'BADGE', xp_bonus: 0, description: 'Shadow Oath' },
-  { streak_days: 60,  reward_type: 'BADGE', xp_bonus: 0, description: 'Phantom Discipline' },
-  { streak_days: 90,  reward_type: 'BADGE', xp_bonus: 0, description: 'Sovereign Will' },
-  { streak_days: 200, reward_type: 'BADGE', xp_bonus: 0, description: 'Void Ascendant' },
-  { streak_days: 365, reward_type: 'BADGE', xp_bonus: 0, description: 'Eternal Hunter' },
+  { streak_days: 7,    reward_type: 'BADGE', xp_bonus: 0, description: 'Ember Vow' },
+  { streak_days: 14,   reward_type: 'BADGE', xp_bonus: 0, description: 'Iron Resolve' },
+  { streak_days: 21,   reward_type: 'BADGE', xp_bonus: 0, description: 'Habit Forged' },
+  { streak_days: 30,   reward_type: 'BADGE', xp_bonus: 0, description: 'Shadow Oath' },
+  { streak_days: 45,   reward_type: 'BADGE', xp_bonus: 0, description: 'Night Vigil' },
+  { streak_days: 60,   reward_type: 'BADGE', xp_bonus: 0, description: 'Phantom Discipline' },
+  { streak_days: 75,   reward_type: 'BADGE', xp_bonus: 0, description: 'Blade Unbroken' },
+  { streak_days: 90,   reward_type: 'BADGE', xp_bonus: 0, description: 'Sovereign Will' },
+  { streak_days: 120,  reward_type: 'BADGE', xp_bonus: 0, description: 'Crimson Resolve' },
+  { streak_days: 150,  reward_type: 'BADGE', xp_bonus: 0, description: 'Steel Ascent' },
+  { streak_days: 200,  reward_type: 'BADGE', xp_bonus: 0, description: 'Void Ascendant' },
+  { streak_days: 250,  reward_type: 'BADGE', xp_bonus: 0, description: 'Abyss Walker' },
+  { streak_days: 300,  reward_type: 'BADGE', xp_bonus: 0, description: 'Dragonbound Will' },
+  { streak_days: 365,  reward_type: 'BADGE', xp_bonus: 0, description: 'Eternal Hunter' },
+  { streak_days: 500,  reward_type: 'BADGE', xp_bonus: 0, description: 'Immortal Flame' },
+  { streak_days: 730,  reward_type: 'BADGE', xp_bonus: 0, description: 'Undying Legend' },
+  { streak_days: 1000, reward_type: 'BADGE', xp_bonus: 0, description: 'Mythic Hunter' },
 ];
 
 async function seedStreakMilestones() {

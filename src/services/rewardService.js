@@ -53,13 +53,23 @@ import { getLocalDateOnly, getUserTimezone, localDayEnd } from '../utils/userClo
 import { logError } from '../utils/logger.js';
 
 export const STREAK_MILESTONE_BADGES = {
-  7:   { name: 'Ember Vow',          description: 'Reached a 7-day daily streak' },
-  14:  { name: 'Iron Resolve',       description: 'Reached a 14-day daily streak' },
-  30:  { name: 'Shadow Oath',        description: 'Reached a 30-day daily streak' },
-  60:  { name: 'Phantom Discipline', description: 'Reached a 60-day daily streak' },
-  90:  { name: 'Sovereign Will',     description: 'Reached a 90-day daily streak' },
-  200: { name: 'Void Ascendant',     description: 'Reached a 200-day daily streak' },
-  365: { name: 'Eternal Hunter',     description: 'Reached a 365-day daily streak' },
+  7:    { name: 'Ember Vow',           description: 'Reached a 7-day daily streak' },
+  14:   { name: 'Iron Resolve',        description: 'Reached a 14-day daily streak' },
+  21:   { name: 'Habit Forged',        description: 'Reached a 21-day daily streak' },
+  30:   { name: 'Shadow Oath',         description: 'Reached a 30-day daily streak' },
+  45:   { name: 'Night Vigil',         description: 'Reached a 45-day daily streak' },
+  60:   { name: 'Phantom Discipline',  description: 'Reached a 60-day daily streak' },
+  75:   { name: 'Blade Unbroken',      description: 'Reached a 75-day daily streak' },
+  90:   { name: 'Sovereign Will',      description: 'Reached a 90-day daily streak' },
+  120:  { name: 'Crimson Resolve',     description: 'Reached a 120-day daily streak' },
+  150:  { name: 'Steel Ascent',        description: 'Reached a 150-day daily streak' },
+  200:  { name: 'Void Ascendant',      description: 'Reached a 200-day daily streak' },
+  250:  { name: 'Abyss Walker',        description: 'Reached a 250-day daily streak' },
+  300:  { name: 'Dragonbound Will',    description: 'Reached a 300-day daily streak' },
+  365:  { name: 'Eternal Hunter',      description: 'Reached a 365-day daily streak' },
+  500:  { name: 'Immortal Flame',      description: 'Reached a 500-day daily streak' },
+  730:  { name: 'Undying Legend',      description: 'Reached a 730-day daily streak' },
+  1000: { name: 'Mythic Hunter',       description: 'Reached a 1000-day daily streak' },
 };
 
 // opts.lifeEarned — a streak life was banked by the same completion; it's

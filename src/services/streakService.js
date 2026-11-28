@@ -54,7 +54,7 @@
 
 import prisma from '../config/prisma.js';
 import { getUserTimezone, getLocalDateOnly, localDayOf } from '../utils/userClock.js';
-import { grantStreakMilestoneReward, checkAndAwardStreakMilestoneBadge, allocateTriggerCard, toApiAllocation } from './rewardService.js';
+import { grantStreakMilestoneReward, checkAndAwardStreakMilestoneBadge, allocateTriggerCard, toApiAllocation, STREAK_MILESTONE_BADGES } from './rewardService.js';
 import { createNotification } from './notificationService.js';
 
 const MS_PER_DAY   = 24 * 60 * 60 * 1000;
@@ -127,12 +127,12 @@ export async function bumpDailyStreak(tx, userId) {
     },
   });
 
-  // Milestone rewards & permanent streak badges (Ember Vow, Iron Resolve, Shadow Oath,
-  // Phantom Discipline, Sovereign Will, Void Ascendant, Eternal Hunter).
+  // Milestone rewards & permanent streak badges (the 17 in STREAK_MILESTONE_BADGES,
+  // Ember Vow at 7 days through Mythic Hunter at 1000).
   // Idempotent: earned badges are inserted into user_badges once and preserved permanently.
   // A life earned on a milestone day rides along in the milestone push
   // instead of sending a second one at the same moment.
-  const STREAK_MILESTONES_LIST = [7, 14, 30, 60, 90, 200, 365];
+  const STREAK_MILESTONES_LIST = Object.keys(STREAK_MILESTONE_BADGES).map(Number);
   let milestone = { granted: false };
   if (STREAK_MILESTONES_LIST.includes(newStreak)) {
     milestone = await checkAndAwardStreakMilestoneBadge(tx, userId, newStreak, { lifeEarned: earnedLife });

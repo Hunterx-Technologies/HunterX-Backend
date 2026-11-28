@@ -43,6 +43,7 @@ function bannedError(user) {
   return err;
 }
 import { getLevelRows } from './levelsCache.js';
+import { STREAK_MILESTONE_BADGES } from './rewardService.js';
 import { HUNTER_NAME_RE } from '../utils/hunterName.js';
 
 // Expo/React Native apps get Google ID tokens issued for different
@@ -1276,15 +1277,9 @@ export async function getCurrentUser(userId) {
     };
   }
 
-  const STREAK_BADGE_DAYS_MAP = {
-    'Ember Vow': 7,
-    'Iron Resolve': 14,
-    'Shadow Oath': 30,
-    'Phantom Discipline': 60,
-    'Sovereign Will': 90,
-    'Void Ascendant': 200,
-    'Eternal Hunter': 365,
-  };
+  const STREAK_BADGE_DAYS_MAP = Object.fromEntries(
+    Object.entries(STREAK_MILESTONE_BADGES).map(([days, b]) => [b.name, Number(days)])
+  );
 
   flatUser.badges = rawBadges.map((ub) => {
     const milestoneDays = STREAK_BADGE_DAYS_MAP[ub.badges.name] ?? null;
