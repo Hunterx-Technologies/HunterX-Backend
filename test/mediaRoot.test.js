@@ -18,3 +18,8 @@ test('UAT gets its own root; stray slashes are trimmed', () => {
   assert.equal(rootFor('hunterx-uat'), 'hunterx-uat');
   assert.equal(rootFor('/hunterx-uat/'), 'hunterx-uat');
 });
+
+test('stray whitespace from the env var is trimmed (Cloudinary rejects it)', () => {
+  assert.equal(rootFor('hunterx-uat '), 'hunterx-uat');
+  assert.equal(rootFor(' hunterx-uat/\n'), 'hunterx-uat');
+});

@@ -303,7 +303,7 @@ export async function getTaskAssignmentStats(taskId) {
     prisma.$queryRaw`
       SELECT COUNT(DISTINCT t.user_id)::int AS users, MIN(t.active_date) AS first_shown, MAX(t.active_date) AS last_shown,
              -- On each hunter's own today (their zone, utils/userClock.js).
-             COUNT(*) FILTER (WHERE t.active_date = (now() AT TIME ZONE COALESCE(s.timezone, 'Asia/Kolkata'))::date)::int AS today
+             COUNT(*) FILTER (WHERE t.active_date = (now() AT TIME ZONE hx_user_zone(s.timezone))::date)::int AS today
       FROM task_schedule t
       LEFT JOIN user_settings s ON s.user_id = t.user_id
       WHERE t.task_id = ${bTaskId}`,

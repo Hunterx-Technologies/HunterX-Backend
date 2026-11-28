@@ -526,8 +526,8 @@ export async function getStreakDropoff(query = {}) {
       WHERE c.status::text IN ('COMPLETED', 'PARTIAL')
         AND u.created_at IS NOT NULL
         AND ${inRangeSql('u.created_at', r)}
-        AND c.schedule_date >= ((u.created_at AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(s.timezone, 'Asia/Kolkata'))::date
-        AND c.schedule_date <  ((u.created_at AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(s.timezone, 'Asia/Kolkata'))::date + ${maxDays}::int`,
+        AND c.schedule_date >= ((u.created_at AT TIME ZONE 'UTC') AT TIME ZONE hx_user_zone(s.timezone))::date
+        AND c.schedule_date <  ((u.created_at AT TIME ZONE 'UTC') AT TIME ZONE hx_user_zone(s.timezone))::date + ${maxDays}::int`,
   ]);
   const daysByUser = new Map();
   for (const c of completions) {

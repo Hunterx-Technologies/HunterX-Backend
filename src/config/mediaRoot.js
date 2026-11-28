@@ -6,4 +6,6 @@
 // Production leaves CLOUDINARY_FOLDER unset ("hunterx", where its media
 // already lives); UAT sets CLOUDINARY_FOLDER=hunterx-uat. Shared app images
 // (hunterx/app-assets) are referenced by URL and stay where they are.
-export const MEDIA_ROOT = (process.env.CLOUDINARY_FOLDER || 'hunterx').replace(/^\/+|\/+$/g, '');
+// Whitespace is trimmed: Cloudinary rejects a folder or public_id that
+// ends with a space, which fails every admin image upload.
+export const MEDIA_ROOT = (process.env.CLOUDINARY_FOLDER || 'hunterx').trim().replace(/^\/+|\/+$/g, '');

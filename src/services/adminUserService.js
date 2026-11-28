@@ -129,7 +129,7 @@ export async function getUserStats() {
       SELECT COUNT(*)::int AS n
       FROM user_progression p
       LEFT JOIN user_settings s ON s.user_id = p.user_id
-      WHERE p.last_active_date = (now() AT TIME ZONE COALESCE(s.timezone, 'Asia/Kolkata'))::date`,
+      WHERE p.last_active_date = (now() AT TIME ZONE hx_user_zone(s.timezone))::date`,
     prisma.user_progression.aggregate({
       _avg: { current_level: true, daily_streak: true },
     }),
