@@ -86,7 +86,7 @@ test('scheduling queues an ACCOUNT_DELETION push to Profile and an email', async
   assert.ok(push.body.includes(deletion.formatDeletionDate(deleteAt)));
   assert.equal(push.data.url, '/(tabs)/profile');
   assert.equal(push.push_status, 'PENDING');
-  assert.ok(push.deliver_after.getTime() <= Date.now(), 'sent straight away, even in quiet hours');
+  assert.ok(push.deliver_after.getTime() <= Date.now(), 'sent straight away');
   assert.equal(sent.at(-1).subject, 'Your HunterX account will be deleted');
 });
 
@@ -165,7 +165,7 @@ test('the last day gets a final reminder, once, after the 3-day one', async () =
   ]);
   const last = pushes('ACCOUNT_DELETION_REMINDER').at(-1);
   assert.equal(last.data.url, '/(tabs)/profile');
-  assert.ok(last.deliver_after < deleteAt, 'quiet hours never hold it past the deletion');
+  assert.ok(last.deliver_after < deleteAt, 'due before the deletion');
   assert.equal(sent.at(-1).subject, 'Last day to keep your HunterX account');
 });
 

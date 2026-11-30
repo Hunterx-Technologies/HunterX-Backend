@@ -29,7 +29,7 @@
 //   4. delete SENT / CANCELLED schedules CLEANUP_AFTER_MS after they
 //      finished; their run rows (the delivery log) are kept
 //
-// Delivery itself (quiet hours, retries, receipts) is the existing push
+// Delivery itself (retries, receipts) is the existing push
 // outbox — see pushDispatchService.js.
 
 import { randomUUID } from 'node:crypto';

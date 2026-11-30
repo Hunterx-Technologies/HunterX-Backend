@@ -237,8 +237,6 @@ async function unschedule(user, { via = 'app' } = {}) {
  * row's dedupe key (per stage and delete_at) keeps each to one, across runs
  * and instances; cancelling and deleting again gets a new date and so new
  * reminders. If the job missed the 3-day window, only the last-day one goes.
- * The last-day one goes ~24h ahead, so quiet hours (≤ 9h) never push it
- * past the deletion.
  */
 export async function sendDeletionReminders(now = new Date()) {
   const due = await prisma.users.findMany({

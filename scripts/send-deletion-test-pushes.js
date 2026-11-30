@@ -8,7 +8,7 @@
 //   npm run push:test:deletion -- 13 reminder
 //
 // Same path as npm run push:test (pushTestService.js): ignores settings,
-// quiet hours and the daily cap, dispatches immediately. Disabled in
+// the daily cap, dispatches immediately. Disabled in
 // production unless PUSH_TEST_ENABLED=true.
 import 'dotenv/config';
 import prisma from '../src/config/prisma.js';

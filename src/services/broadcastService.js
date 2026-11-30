@@ -3,8 +3,7 @@
 // One broadcast = one notifications row per recipient, all sharing
 // dedupe_key `broadcast:<uuid>` (so a retried request can't double-send
 // and the history view can group them). Rows go through the normal outbox:
-// per-user quiet hours are applied here up front, the push dispatcher
-// delivers them, and they land in each user's inbox.
+// the push dispatcher delivers them, and they land in each user's inbox.
 //
 // Audiences:
 //   all       — every onboarded, non-banned USER
@@ -14,7 +13,6 @@
 
 import { randomUUID } from 'node:crypto';
 import prisma from '../config/prisma.js';
-import { computeDeliverAfter } from './notificationService.js';
 import { isNotificationEnabled } from './userSettingsService.js';
 import { getLocalDateOnly } from '../utils/userClock.js';
 import { DEFAULT_TIMEZONE } from '../utils/timezone.js';
@@ -116,7 +114,7 @@ function summarize(recipients) {
  * localWall (scheduled broadcasts): a floating wall clock — each recipient
  * gets it when that time arrives in *their* timezone. deliver_after gates
  * both the push and the inbox (notificationService#inboxWhere), so nobody
- * sees it early; quiet hours still apply on top.
+ * sees it early.
  */
 export async function queueBroadcast(input, { broadcastId, sentBy, scheduleId = null, localWall = null }) {
   const recipients = await resolveRecipients(input);
@@ -139,7 +137,7 @@ export async function queueBroadcast(input, { broadcastId, sentBy, scheduleId = 
       body:          input.body,
       data,
       dedupe_key:    broadcastDedupeKey(broadcastId),
-      deliver_after: computeDeliverAfter('BROADCAST', tz, at),
+      deliver_after: at,
       push_status:   'PENDING',
       // The inbox shows "sent" times — make them the hunter's local send time, not when the row was written.
       ...(localWall ? { sent_at: at, created_at: at } : {}),

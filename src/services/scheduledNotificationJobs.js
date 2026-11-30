@@ -6,8 +6,8 @@
 // Clocks: tasks, streaks and weeks roll over at each hunter's own local
 // midnight (utils/userClock.js), so every job runs on the user's own clock
 // and reads "today" from `local` — none pins a fixed timezone.
-// Deadline jobs pass expiresAt so quiet-hours deferral can't deliver a
-// countdown after the deadline has passed.
+// Deadline jobs pass expiresAt so a late run can't deliver a countdown
+// after the deadline has passed.
 
 import prisma from '../config/prisma.js';
 import { createNotification } from './notificationService.js';
@@ -295,7 +295,7 @@ async function pickDailyQuote(dayIndex) {
 const dailyMotivation = {
   name: 'daily_motivation',
   type: 'DAILY_MOTIVATION',
-  slot: () => '06:00', // before quiet hours end — the type is exempt (notificationTypes.js)
+  slot: () => '06:00',
   run: async ({ userId, local }) => {
     const dayIndex = Math.floor(Date.parse(`${local.dateStr}T00:00:00Z`) / DAY_MS);
     const { body, quoteId, imageUrl } = await pickDailyQuote(dayIndex);

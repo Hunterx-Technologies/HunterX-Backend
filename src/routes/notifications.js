@@ -12,7 +12,7 @@ const router = Router();
 
 // ── POST /api/notifications/test ──────────────────────────
 // Device testing: sends the caller a push immediately (ignores settings,
-// quiet hours and the daily cap). 404 in production unless
+// and the daily cap). 404 in production unless
 // PUSH_TEST_ENABLED=true. Body (all optional):
 //   { type: 'BROADCAST' | 'LEVEL_UP' | ... , title, body, url: '/rewards' }
 // Returns { notification_id, type, url, devices, push_status, push_error }.

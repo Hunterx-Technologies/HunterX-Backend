@@ -2,7 +2,7 @@
 //
 // Writes a notification for the caller and runs the dispatcher right away,
 // so the push lands within seconds instead of on the next cron tick.
-// Deliberately skips settings gating, quiet hours and the daily cap — the
+// Deliberately skips settings gating and the daily cap — the
 // point is to verify the device pipeline at any hour. Disabled in
 // production unless PUSH_TEST_ENABLED=true.
 

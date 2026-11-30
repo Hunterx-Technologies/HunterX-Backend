@@ -5,7 +5,7 @@
 //   npm run push:test -- 13 REWARD_READY /rewards
 //
 // Same path as POST /api/notifications/test (pushTestService.js): ignores
-// settings, quiet hours and the daily cap, and dispatches immediately.
+// settings and the daily cap, and dispatches immediately.
 import 'dotenv/config';
 import prisma from '../src/config/prisma.js';
 import { sendTestPush } from '../src/services/pushTestService.js';

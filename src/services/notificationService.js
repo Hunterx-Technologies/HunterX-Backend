@@ -5,14 +5,13 @@
 // commit by the push dispatcher (pushDispatchService.js), so a rolled-back
 // level-up never pushes. Guardrails applied at write time:
 //   - settings gating (notify_all + the type's notify_* column)
-//   - quiet hours: deliver_after is pushed to QUIET_HOURS_END local time
 //   - daily cap: capped types past DAILY_PUSH_CAP stay in the inbox but
 //     are marked SKIPPED (never pushed)
 //   - dedupeKey: one row per (user, key) — makes scheduled jobs re-runnable.
 //     Only pass it from non-transactional callers: a unique violation inside
 //     a Postgres transaction aborts the whole transaction.
-//   - expiresAt: if quiet hours would defer delivery past this moment the
-//     notification is dropped entirely ("4h left" is worthless at 7 AM).
+//   - expiresAt: if this moment has already passed the notification is
+//     dropped entirely (a "4h left" countdown after the deadline is noise).
 
 import prisma from '../config/prisma.js';
 import { getUserSettings, isNotificationEnabled } from './userSettingsService.js';
@@ -20,22 +19,9 @@ import {
   getNotificationTypeConfig,
   CAPPED_TYPES,
   DAILY_PUSH_CAP,
-  QUIET_HOURS_START,
-  QUIET_HOURS_END,
 } from '../config/notificationTypes.js';
-import { getLocalTime, isWithinHours, minutesUntilLocalHour } from '../utils/timezone.js';
 
-const DAY_MS    = 24 * 60 * 60 * 1000;
-const MINUTE_MS = 60 * 1000;
-
-// When a notification of `type` created at `now` may be pushed to a user in
-// `timezone`: now, or QUIET_HOURS_END local if now is inside quiet hours.
-export function computeDeliverAfter(type, timezone, now = new Date()) {
-  if (!getNotificationTypeConfig(type).quietHours) return now;
-  const local = getLocalTime(timezone, now);
-  if (!isWithinHours(local, QUIET_HOURS_START, QUIET_HOURS_END)) return now;
-  return new Date(now.getTime() + minutesUntilLocalHour(local, QUIET_HOURS_END) * MINUTE_MS);
-}
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export async function createNotification(client, userId, type, title, body, data = null, options = {}) {
   const { dedupeKey = null, imageUrl = null, quoteId = null, expiresAt = null } = options;
@@ -63,7 +49,7 @@ export async function createNotification(client, userId, type, title, body, data
   const config = getNotificationTypeConfig(type);
   const now    = new Date();
 
-  const deliverAfter = computeDeliverAfter(type, settings?.timezone, now);
+  const deliverAfter = now;
   if (expiresAt && deliverAfter >= expiresAt) {
     return null;
   }
@@ -110,8 +96,7 @@ export async function createNotification(client, userId, type, title, body, data
 
 // ── Inbox (GET/POST /api/notifications) ───────────────────
 // A row shows up in the inbox once it's due (deliver_after <= now) — a
-// notification held back by quiet hours appears when its push goes out,
-// not before. Rows the cap SKIPPED from push still show: the inbox is the
+// scheduled broadcast appears when its push goes out, not before. Rows the cap SKIPPED from push still show: the inbox is the
 // full history, push is the interruption.
 
 const INBOX_DEFAULT_LIMIT = 20;

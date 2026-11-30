@@ -59,17 +59,3 @@ export function timeOfDayToMinutes(hhmm) {
   const [h, m] = hhmm.split(':').map(Number);
   return h * 60 + m;
 }
-
-// True when local time falls in [startHour:00, endHour:00), wrapping midnight.
-export function isWithinHours(local, startHour, endHour) {
-  const start = startHour * 60;
-  const end   = endHour * 60;
-  const t     = local.minutesOfDay;
-  return start <= end ? t >= start && t < end : t >= start || t < end;
-}
-
-// Minutes from `local` until the next occurrence of `hour`:00 local.
-export function minutesUntilLocalHour(local, hour) {
-  const diff = hour * 60 - local.minutesOfDay;
-  return diff > 0 ? diff : diff + 24 * 60;
-}
