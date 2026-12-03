@@ -17,6 +17,7 @@ import publicRouter from './public.js';
 import referralsRouter from './referrals.js';
 import accountRouter from './account.js';
 import friendsRouter from './friends.js';
+import docsRouter, { apiDocsEnabled } from '../docs/index.js';
 
 const router = Router();
 
@@ -82,6 +83,10 @@ router.use('/account', accountRouter);
 
 // Friends between existing hunters: cards, requests, blocks
 router.use('/friends', friendsRouter);
+
+// Swagger UI + OpenAPI document (src/docs). Off in production unless
+// API_DOCS_ENABLED=true.
+if (apiDocsEnabled()) router.use('/docs', docsRouter);
 
 export default router;
 
