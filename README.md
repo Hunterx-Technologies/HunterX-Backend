@@ -184,6 +184,21 @@ npm start
 
 ---
 
+## 📘 API Documentation (Swagger)
+
+The full API is described in OpenAPI 3.0 (`src/docs/openapi.js`) and served by the server:
+
+| URL | What |
+|-----|------|
+| `/api/docs` | Swagger UI: browse every endpoint and try requests. Sign in with `POST /auth/login`, then press **Authorize** and paste `data.access_token`. |
+| `/api/docs/openapi.json` | The OpenAPI document (import it into Postman or another client) |
+
+The docs are on by default except when `NODE_ENV=production`. Set `API_DOCS_ENABLED=true` to switch them on in production (for example on UAT), or `false` to switch them off.
+
+`test/openapi.test.js` fails when a route is added, removed or renamed without updating `src/docs/openapi.js`.
+
+---
+
 ## 📡 API Modules
 
 | Endpoint | Description |
